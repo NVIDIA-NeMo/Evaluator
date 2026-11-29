@@ -37,6 +37,14 @@ def discover_bundles(directory: Path) -> dict[str, Path]:
         name = extract_benchmark_name(directory)
         if not name:
             raise ValueError(f"No benchmark name found in {directory}")
+        results = directory.with_name("results.jsonl")
+        if results.is_file():
+            for sibling in directory.parent.glob("eval-*.json"):
+                if sibling.is_file() and not sibling.samefile(directory) and extract_benchmark_name(sibling):
+                    raise ValueError(
+                        f"Cannot pair {results} with {directory.name}: {sibling.name} shares the same results file. "
+                        "Keep each run's bundle and per-sample results in their own directory."
+                    )
         return {name: directory}
 
     bundles: dict[str, Path] = {}

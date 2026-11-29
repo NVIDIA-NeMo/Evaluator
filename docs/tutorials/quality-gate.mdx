@@ -28,7 +28,7 @@ Without automation, teams run `nel compare` on each benchmark separately, open a
 
 The gate then:
 
-1. **Discovers** eval bundles and matches them by benchmark name. To select one benchmark on either side, pass its `eval-*.json` file. The gate reads its `results.jsonl` from the same directory.
+1. **Discovers** eval bundles and matches them by benchmark name. To select one benchmark on either side, pass its `eval-*.json` file. Keep each run's bundle and its `results.jsonl` together in a separate directory. Reusing an output directory overwrites the per-sample file while retaining earlier bundles.
 2. **Checks** that every required benchmark is present in both baseline and candidate.
 3. **Evaluates** each matched pair using paired per-item data: loads `results.jsonl`, computes the delta on the primary metric, builds a 95% confidence interval on the paired delta.
 4. **Applies** the policy threshold: is the delta within tolerance?  Is the relative drop within the guardrail?  Is the evidence sufficient?
