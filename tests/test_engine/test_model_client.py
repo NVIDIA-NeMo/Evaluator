@@ -210,7 +210,7 @@ class TestModelClient:
         response = {
             "choices": [
                 {
-                    "message": {"content": "<think>scratch work</think>\nfinal answer", "tool_calls": None},
+                    "message": {"content": "<think>scratch\nwork</think>\nfinal answer", "tool_calls": None},
                     "finish_reason": "stop",
                 }
             ],
