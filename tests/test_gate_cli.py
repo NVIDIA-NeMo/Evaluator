@@ -77,6 +77,39 @@ def _write_policy(path, max_drop=0.01):
 
 
 class TestGateCommand:
+    def test_explicit_bundles_cannot_satisfy_policy_from_neighboring_results(self, tmp_path):
+        baseline, candidate = _make_results_dirs(tmp_path, "selected", 0.8, 0.8)
+        for root in (baseline, candidate):
+            older = root / "selected" / "older"
+            older.mkdir()
+            _write_bundle(older / "eval-mmlu.json", "mmlu", 0.8)
+            _write_results(older / "results.jsonl", [_record(i, 0.8) for i in range(20)])
+
+        policy = tmp_path / "policy.yaml"
+        _write_policy(policy)
+        bundle = "selected/eval-selected.json"
+        result = CliRunner().invoke(
+            gate_cmd,
+            [str(baseline / bundle), str(candidate / bundle), "--policy", str(policy), "--format", "json"],
+        )
+
+        assert result.exit_code == 1
+        report = json.loads(result.output)
+        assert report["verdict"] == "NO-GO"
+        assert report["missing"] == ["mmlu"]
+        assert {b["benchmark"]: b["status"] for b in report["benchmarks"]} == {"mmlu": "MISSING", "selected": "PASS"}
+
+    def test_explicit_bundle_without_benchmark_name(self, tmp_path):
+        bundle = tmp_path / "eval-empty.json"
+        bundle.write_text("{}")
+        policy = tmp_path / "policy.yaml"
+        _write_policy(policy)
+
+        result = CliRunner().invoke(gate_cmd, [str(bundle), str(bundle), "--policy", str(policy)])
+
+        assert result.exit_code == 1
+        assert f"No benchmark name found in {bundle}" in result.output
+
     def test_text_output(self, tmp_path):
         baseline, candidate = _make_results_dirs(tmp_path, "mmlu", 0.80, 0.795)
         policy = tmp_path / "policy.yaml"

@@ -30,9 +30,15 @@ logger = logging.getLogger(__name__)
 def discover_bundles(directory: Path) -> dict[str, Path]:
     """Find eval-*.json bundles, mapping benchmark_name to bundle_path.
 
-    Supports flat (bundles in root) and nested (one subdir per benchmark)
-    layouts.  Raises ValueError on duplicate benchmark names.
+    Accepts an explicit file or a directory with flat or nested bundles.
+    Raises ValueError on duplicate benchmark names in a directory.
     """
+    if directory.is_file():
+        name = extract_benchmark_name(directory)
+        if not name:
+            raise ValueError(f"No benchmark name found in {directory}")
+        return {name: directory}
+
     bundles: dict[str, Path] = {}
 
     def _register(p: Path) -> None:
