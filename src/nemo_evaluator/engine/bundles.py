@@ -80,10 +80,12 @@ def extract_benchmark_name(bundle_path: Path) -> str | None:
     """Read the benchmark name from an eval bundle JSON file."""
     try:
         data = json.loads(bundle_path.read_text(encoding="utf-8"))
-        return data.get("benchmark", {}).get("name")
     except (json.JSONDecodeError, OSError) as e:
         logger.warning("Failed to read bundle %s: %s", bundle_path, e)
         return None
+    benchmark = data.get("benchmark") if isinstance(data, dict) else None
+    name = benchmark.get("name") if isinstance(benchmark, dict) else None
+    return name if isinstance(name, str) and name else None
 
 
 def match_bundles(

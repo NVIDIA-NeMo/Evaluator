@@ -79,6 +79,27 @@ def _write_policy(path, max_drop=0.01):
 
 
 class TestGateCommand:
+    @pytest.mark.parametrize(
+        "other_json", [[], {"benchmark": None}, {"benchmark": "mmlu"}, {"benchmark": {"name": 42}}]
+    )
+    def test_explicit_bundle_ignores_sibling_without_a_benchmark_name(self, tmp_path, other_json):
+        baseline, candidate = _make_results_dirs(tmp_path, "mmlu", 1.0, 1.0)
+        selected = candidate / "mmlu" / "eval-mmlu.json"
+        sibling = selected.with_name("eval-other.json")
+        sibling.write_text(json.dumps(other_json))
+        policy = tmp_path / "policy.yaml"
+        _write_policy(policy)
+        runner = CliRunner()
+        options = ["--policy", str(policy), "--format", "json"]
+
+        result = runner.invoke(gate_cmd, [str(baseline), str(selected), *options])
+        assert result.exit_code == 0
+        assert json.loads(result.output)["verdict"] == "GO"
+
+        result = runner.invoke(gate_cmd, [str(baseline), str(sibling), *options])
+        assert result.exit_code == 1
+        assert f"No benchmark name found in {sibling}" in result.output
+
     @pytest.mark.parametrize("other_benchmark", ["mmlu", "gsm8k"])
     def test_explicit_bundle_cannot_claim_shared_sample_results(self, tmp_path, other_benchmark):
         baseline, candidate = _make_results_dirs(tmp_path, "mmlu", 1.0, 1.0)
