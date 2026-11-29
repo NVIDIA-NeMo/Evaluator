@@ -187,6 +187,48 @@ async def test_merges_tool_call_deltas_without_index():
     ]
 
 
+@pytest.mark.parametrize(
+    ("deltas", "expected"),
+    [
+        pytest.param(
+            [
+                {"function": {"name": "search", "arguments": '{"q"'}},
+                {"function": {"arguments": ':"x"}'}},
+                {"function": {"name": "fetch", "arguments": "{}"}},
+            ],
+            [("", "search", '{"q":"x"}'), ("", "fetch", "{}")],
+            id="neither-index-nor-id",
+        ),
+        pytest.param(
+            [
+                {"id": "call_1", "function": {"name": "search", "arguments": '{"q"'}},
+                {"id": "call_2", "function": {"name": "fetch", "arguments": "{}"}},
+                {"id": "call_1", "function": {"arguments": ':"x"'}},
+                {"function": {"arguments": "}"}},
+            ],
+            [("call_1", "search", '{"q":"x"}'), ("call_2", "fetch", "{}")],
+            id="return-to-earlier-id",
+        ),
+        pytest.param(
+            [
+                {"index": 1, "id": "call_2", "function": {"name": "fetch", "arguments": "{}"}},
+                {"index": 0, "id": "call_1", "function": {"name": "search", "arguments": '{"q"'}},
+                {"function": {"arguments": ':"x"}'}},
+            ],
+            [("call_1", "search", '{"q":"x"}'), ("call_2", "fetch", "{}")],
+            id="explicit-indexes-out-of-order",
+        ),
+    ],
+)
+async def test_tool_call_deltas_without_index_follow_the_latest_call(deltas, expected):
+    chunks = [{"choices": [{"index": 0, "delta": {"tool_calls": [delta]}}]} for delta in deltas]
+
+    result = await Interceptor().intercept_response(_resp(_sse_body(chunks)))
+
+    tool_calls = result.body["choices"][0]["message"]["tool_calls"]
+    assert [(c["id"], c["function"]["name"], c["function"]["arguments"]) for c in tool_calls] == expected
+
+
 async def test_streamed_error_event_overrides_partial_delta():
     error = {"message": "upstream failed", "type": "server_error"}
     resp = _resp(

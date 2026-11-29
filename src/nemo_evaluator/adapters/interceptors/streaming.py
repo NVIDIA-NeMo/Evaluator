@@ -180,14 +180,19 @@ def _merge_chunk(
 def _tool_call_index(tool_call_delta: dict[str, Any], tool_call_by_idx: dict[int, dict[str, Any]]) -> int:
     if tool_call_delta.get("index") is not None:
         return int(tool_call_delta["index"])
-    # Some providers omit `index`: a delta carrying a new id opens a call, any other delta continues the latest one.
+    # Some providers omit `index`. The last key of `tool_call_by_idx` is the call the previous delta went to.
+    latest_idx = next(reversed(tool_call_by_idx), None)
+    next_idx = max(tool_call_by_idx, default=-1) + 1
     delta_id = tool_call_delta.get("id")
     if delta_id:
-        for idx, call in tool_call_by_idx.items():
-            if call["id"] == delta_id:
-                return idx
-        return max(tool_call_by_idx, default=-1) + 1
-    return max(tool_call_by_idx, default=0)
+        return next((idx for idx, call in tool_call_by_idx.items() if call["id"] == delta_id), next_idx)
+    if latest_idx is None:
+        return next_idx
+    function_delta = tool_call_delta.get("function")
+    new_name = isinstance(function_delta, dict) and function_delta.get("name")
+    if new_name and tool_call_by_idx[latest_idx]["function"]["name"]:
+        return next_idx
+    return latest_idx
 
 
 def _merge_tool_calls(
@@ -200,14 +205,13 @@ def _merge_tool_calls(
             continue
         tool_call_by_idx = tool_calls_map.setdefault(choice_idx, {})
         tool_call_idx = _tool_call_index(tool_call_delta, tool_call_by_idx)
-        if tool_call_idx not in tool_call_by_idx:
-            tool_call_by_idx[tool_call_idx] = {
-                "id": tool_call_delta.get("id") or "",
-                "type": tool_call_delta.get("type") or "function",
-                "function": {"name": "", "arguments": ""},
-            }
-
-        tool_call = tool_call_by_idx[tool_call_idx]
+        tool_call = tool_call_by_idx.pop(tool_call_idx, None) or {
+            "id": tool_call_delta.get("id") or "",
+            "type": tool_call_delta.get("type") or "function",
+            "function": {"name": "", "arguments": ""},
+        }
+        # Reinsert so the latest call is the last key; the output is sorted by index.
+        tool_call_by_idx[tool_call_idx] = tool_call
         if tool_call_delta.get("id"):
             tool_call["id"] = tool_call_delta["id"]
         if tool_call_delta.get("type"):
