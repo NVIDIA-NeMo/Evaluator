@@ -21,8 +21,14 @@ on:
       - "pull-request/[0-9]+"
       - "deploy-release/*"
 
+permissions:
+  contents: read
+
 jobs:
   pre-flight:
+    permissions:
+      contents: read
+      pull-requests: read
     uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_cicd_preflight.yml@c1a0837f362a1a696e647238ab1cf916b2a7cf4a # v1.8.6
 
   copyright-check:
@@ -30,6 +36,8 @@ jobs:
     if: |
       !(needs.pre-flight.outputs.docs_only == 'true'
       || needs.pre-flight.outputs.is_deployment_workflow == 'true')
+    permissions:
+      contents: read
     uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_copyright_check.yml@fb76deb5479e54f22fb02a3b6619a8c33ab1184c # v0.2.0
 
   copyright-check-summary:
@@ -42,6 +50,8 @@ jobs:
       )
       && !cancelled()
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
     steps:
       - name: Result
         run: |
