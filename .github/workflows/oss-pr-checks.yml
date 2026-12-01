@@ -31,6 +31,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
@@ -47,6 +49,8 @@ jobs:
         python: ["3.12"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.python }}
@@ -70,6 +74,8 @@ jobs:
         python: ["3.12"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.python }}
@@ -88,6 +94,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - id: changed
         run: |
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
@@ -99,9 +106,12 @@ jobs:
           fi
           echo "files=$FILES" >> "$GITHUB_OUTPUT"
       - if: steps.changed.outputs.files != ''
+        env:
+          CHANGED_FILES: ${{ steps.changed.outputs.files }}
         run: |
           MISSING=()
-          for f in ${{ steps.changed.outputs.files }}; do
+          read -ra CHANGED <<< "$CHANGED_FILES"
+          for f in "${CHANGED[@]}"; do
             [[ -f "$f" ]] || continue
             if ! head -3 "$f" | grep -q "SPDX-License-Identifier:"; then
               MISSING+=("$f")
