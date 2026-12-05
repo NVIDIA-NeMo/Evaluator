@@ -123,8 +123,8 @@ def gate_runs(
     Parameters
     ----------
     baseline_dir, candidate_dir:
-        Directories containing evaluation results.  Each may hold
-        eval-*.json bundles directly (flat) or in subdirectories (nested).
+        Each input may be a single eval-*.json bundle or a directory holding
+        bundles directly (flat) or in subdirectories (nested).
     policy:
         Gate policy defining per-benchmark thresholds and tiers.
 
