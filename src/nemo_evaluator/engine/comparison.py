@@ -557,7 +557,7 @@ def _compute_verdict(
     INCONCLUSIVE when test lacks power to detect min_effect.
     """
     s = report.flip_report.summary if report.flip_report else None
-    if s is None:
+    if s is None or s.n_paired == 0:
         return "INCONCLUSIVE", ["no paired data available; cannot determine regression status"]
 
     p_value: float | None = None
