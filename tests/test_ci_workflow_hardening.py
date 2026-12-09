@@ -179,11 +179,13 @@ def test_result_summaries_only_read_their_run(workflow: str, job_name: str) -> N
     assert set(permissions.values()) == {"read"}
 
 
-def test_cicd_main_requests_no_oidc_token() -> None:
-    """No job in the main CI workflow exchanges an OIDC token."""
+def test_cicd_main_requests_an_oidc_token_only_for_pre_flight() -> None:
+    """Only pre-flight gets an OIDC token, which it sends to the CI-Events token broker for the SSO check."""
     document = load_workflow("cicd-main.yml")
     assert document["permissions"] == {"contents": "read"}
-    assert all("id-token" not in job.get("permissions", {}) for job in document["jobs"].values())
+    assert document["jobs"]["pre-flight"]["permissions"] == {"contents": "read", "id-token": "write"}
+    other_jobs = [job for name, job in document["jobs"].items() if name != "pre-flight"]
+    assert all("id-token" not in job.get("permissions", {}) for job in other_jobs)
 
 
 def test_coverage_fake_posts_the_same_statuses_with_the_job_token() -> None:
