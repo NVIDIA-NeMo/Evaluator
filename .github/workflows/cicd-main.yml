@@ -37,7 +37,10 @@ permissions:
 
 jobs:
   pre-flight:
-    uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_cicd_preflight.yml@c1a0837f362a1a696e647238ab1cf916b2a7cf4a # v1.8.6
+    permissions:
+      contents: read
+      id-token: write
+    uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_cicd_preflight.yml@8f1d0be4ca56756c0e8990fe0adce8e32bb5dba8
     with:
       default_runner_prefix: nemo-ci-aws-gpu-x2
       non_nvidia_runner_prefix: nemo-ci-aws-gpu-x2-ephemeral
@@ -45,7 +48,7 @@ jobs:
       non_nvidia_test_data_path: /mnt/datadrive/TestData/nemo-fw/TestData
       sso_users_filename: ${{ vars.SSO_USERS_FILENAME }}
     secrets:
-      NVIDIA_MANAGEMENT_ORG_PAT: ${{ secrets.NVIDIA_MANAGEMENT_ORG_PAT }}
+      OIDC_EXCHANGE_URL: ${{ secrets.OIDC_EXCHANGE_URL }}
 
   linting:
     runs-on: ubuntu-latest
