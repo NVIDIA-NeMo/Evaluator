@@ -85,7 +85,7 @@ jobs:
       OIDC_EXCHANGE_URL: ${{ secrets.OIDC_EXCHANGE_URL }}
 
   release:
-    uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_release_library.yml@f7af92c4d1caea5a58577ce4ac5314f7de1bc5d4 # v1.4.3
+    uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_release_library.yml@03bd115e6985e28e983e8b44a33fe2f756192af3 # v1.4.3 with the release writer
     needs: [pre-flight]
     if: |
       !cancelled() && !failure()
@@ -105,7 +105,6 @@ jobs:
       has-src-dir: true
       skip-test-wheel: true
       runner: ubuntu-latest
-      app-id: ${{ vars.BOT_ID }}
       # Docs are now built and published with Fern (see publish-fern-docs.yml),
       # not the Sphinx-based release docs build.
       publish-docs: false
