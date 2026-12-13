@@ -37,10 +37,13 @@ permissions:
 
 jobs:
   code-freeze:
-    uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_code_freeze.yml@61445a177938967f70c94094b98402e979452151 # github app authentication
+    permissions:
+      contents: read
+      id-token: write
+    uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_code_freeze.yml@ef5bdc50a769fa69c86be05782f8c03233268d38
     with:
-      app-id: ${{ vars.BOT_ID }}
-      environment-name: main
+      release-environment: main
+      freeze-source-branch: main
       library-name: Evaluator
       python-package: nemo_evaluator
       has-src-dir: true
@@ -50,4 +53,4 @@ jobs:
     secrets:
       SLACK_WEBHOOK: ${{ secrets.SLACK_MAIN_CHANNEL_WEBHOOK }}
       SLACK_WEBHOOK_ADMIN: ${{ secrets.SLACK_TEAM_GROUP_ID }}
-      BOT_KEY: ${{ secrets.BOT_KEY }}
+      OIDC_EXCHANGE_URL: ${{ secrets.OIDC_EXCHANGE_URL }}
