@@ -59,10 +59,7 @@ defaults:
   run:
     shell: bash -x -e -u -o pipefail {0}
 
-permissions:
-  id-token: write
-  contents: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
@@ -87,6 +84,10 @@ jobs:
   release:
     uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_release_library.yml@03bd115e6985e28e983e8b44a33fe2f756192af3 # v1.4.3 with the release writer
     needs: [pre-flight]
+    permissions:
+      id-token: write
+      contents: write
+      pull-requests: write
     if: |
       !cancelled() && !failure()
       && !(needs.pre-flight.outputs.docs_only == 'true'
@@ -115,6 +116,7 @@ jobs:
     needs: [pre-flight, release]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - name: Result
         env:
