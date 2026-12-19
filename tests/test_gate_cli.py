@@ -14,6 +14,8 @@
 # limitations under the License.
 import json
 
+import pytest
+
 from click.testing import CliRunner
 
 from nemo_evaluator.cli.gate import gate_cmd
@@ -77,6 +79,93 @@ def _write_policy(path, max_drop=0.01):
 
 
 class TestGateCommand:
+    @pytest.mark.parametrize(
+        "other_json", [[], {"benchmark": None}, {"benchmark": "mmlu"}, {"benchmark": {"name": 42}}]
+    )
+    def test_explicit_bundle_ignores_sibling_without_a_benchmark_name(self, tmp_path, other_json):
+        baseline, candidate = _make_results_dirs(tmp_path, "mmlu", 1.0, 1.0)
+        selected = candidate / "mmlu" / "eval-mmlu.json"
+        sibling = selected.with_name("eval-other.json")
+        sibling.write_text(json.dumps(other_json))
+        policy = tmp_path / "policy.yaml"
+        _write_policy(policy)
+        runner = CliRunner()
+        options = ["--policy", str(policy), "--format", "json"]
+
+        result = runner.invoke(gate_cmd, [str(baseline), str(selected), *options])
+        assert result.exit_code == 0
+        assert json.loads(result.output)["verdict"] == "GO"
+
+        result = runner.invoke(gate_cmd, [str(baseline), str(sibling), *options])
+        assert result.exit_code == 1
+        assert f"No benchmark name found in {sibling}" in result.output
+
+    @pytest.mark.parametrize("other_benchmark", ["mmlu", "gsm8k"])
+    def test_explicit_bundle_cannot_claim_shared_sample_results(self, tmp_path, other_benchmark):
+        baseline, candidate = _make_results_dirs(tmp_path, "mmlu", 1.0, 1.0)
+        selected = candidate / "mmlu" / "eval-previous.json"
+        _write_bundle(selected, "mmlu", 0.0)
+        _write_bundle(candidate / "mmlu" / "eval-mmlu.json", other_benchmark, 1.0)
+        policy = tmp_path / "policy.yaml"
+        _write_policy(policy)
+
+        result = CliRunner().invoke(
+            gate_cmd, [str(baseline / "mmlu" / "eval-mmlu.json"), str(selected), "--policy", str(policy)]
+        )
+
+        assert result.exit_code == 1
+        assert "Cannot pair" in result.output
+        assert "results.jsonl" in result.output
+        assert "eval-previous.json" in result.output
+
+    def test_explicit_bundle_accepts_an_alias_for_the_same_file(self, tmp_path):
+        baseline, candidate = _make_results_dirs(tmp_path, "mmlu", 1.0, 1.0)
+        alias = candidate / "mmlu" / "eval-current.json"
+        alias.hardlink_to(candidate / "mmlu" / "eval-mmlu.json")
+        policy = tmp_path / "policy.yaml"
+        _write_policy(policy)
+
+        result = CliRunner().invoke(
+            gate_cmd,
+            [str(baseline / "mmlu" / "eval-mmlu.json"), str(alias), "--policy", str(policy), "--format", "json"],
+        )
+
+        assert result.exit_code == 0
+        assert json.loads(result.output)["verdict"] == "GO"
+
+    def test_explicit_bundles_cannot_satisfy_policy_from_neighboring_results(self, tmp_path):
+        baseline, candidate = _make_results_dirs(tmp_path, "selected", 0.8, 0.8)
+        for root in (baseline, candidate):
+            older = root / "selected" / "older"
+            older.mkdir()
+            _write_bundle(older / "eval-mmlu.json", "mmlu", 0.8)
+            _write_results(older / "results.jsonl", [_record(i, 0.8) for i in range(20)])
+
+        policy = tmp_path / "policy.yaml"
+        _write_policy(policy)
+        bundle = "selected/eval-selected.json"
+        result = CliRunner().invoke(
+            gate_cmd,
+            [str(baseline / bundle), str(candidate / bundle), "--policy", str(policy), "--format", "json"],
+        )
+
+        assert result.exit_code == 1
+        report = json.loads(result.output)
+        assert report["verdict"] == "NO-GO"
+        assert report["missing"] == ["mmlu"]
+        assert {b["benchmark"]: b["status"] for b in report["benchmarks"]} == {"mmlu": "MISSING", "selected": "PASS"}
+
+    def test_explicit_bundle_without_benchmark_name(self, tmp_path):
+        bundle = tmp_path / "eval-empty.json"
+        bundle.write_text("{}")
+        policy = tmp_path / "policy.yaml"
+        _write_policy(policy)
+
+        result = CliRunner().invoke(gate_cmd, [str(bundle), str(bundle), "--policy", str(policy)])
+
+        assert result.exit_code == 1
+        assert f"No benchmark name found in {bundle}" in result.output
+
     def test_text_output(self, tmp_path):
         baseline, candidate = _make_results_dirs(tmp_path, "mmlu", 0.80, 0.795)
         policy = tmp_path / "policy.yaml"

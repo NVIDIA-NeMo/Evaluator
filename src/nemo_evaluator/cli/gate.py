@@ -24,13 +24,11 @@ from nemo_evaluator.engine import gate_runs, write_gate_report
 from nemo_evaluator.reports.gate import RENDERERS
 
 
-def _resolve_results_dir(path_str: str) -> Path:
+def _resolve_results_path(path_str: str) -> Path:
     """Accept a results directory or a single eval bundle path."""
     p = Path(path_str)
-    if p.is_dir():
+    if p.is_dir() or (p.is_file() and p.name.startswith("eval-") and p.suffix == ".json"):
         return p
-    if p.is_file() and p.name.startswith("eval-") and p.suffix == ".json":
-        return p.parent
     raise click.BadParameter(f"{p} must be a results directory or an eval-*.json bundle path")
 
 
@@ -98,10 +96,10 @@ def gate_cmd(
     To investigate a specific benchmark, use 'nel compare'.
     """
     try:
-        baseline_dir = _resolve_results_dir(baseline)
-        candidate_dir = _resolve_results_dir(candidate)
+        baseline_path = _resolve_results_path(baseline)
+        candidate_path = _resolve_results_path(candidate)
         policy = load_gate_policy(policy_path)
-        report = gate_runs(baseline_dir, candidate_dir, policy)
+        report = gate_runs(baseline_path, candidate_path, policy)
     except (FileNotFoundError, ValueError, TypeError) as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -113,8 +111,8 @@ def gate_cmd(
     opts = {
         "verbose": verbose,
         "policy_path": str(policy_path),
-        "baseline_dir": str(baseline_dir),
-        "candidate_dir": str(candidate_dir),
+        "baseline_dir": str(baseline_path),
+        "candidate_dir": str(candidate_path),
         "output": output or "",
     }
     rendered = RENDERERS[fmt](report_dict, **opts)

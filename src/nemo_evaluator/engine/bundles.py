@@ -30,9 +30,23 @@ logger = logging.getLogger(__name__)
 def discover_bundles(directory: Path) -> dict[str, Path]:
     """Find eval-*.json bundles, mapping benchmark_name to bundle_path.
 
-    Supports flat (bundles in root) and nested (one subdir per benchmark)
-    layouts.  Raises ValueError on duplicate benchmark names.
+    Accepts an explicit file or a directory with flat or nested bundles.
+    Raises ValueError on duplicate benchmark names in a directory.
     """
+    if directory.is_file():
+        name = extract_benchmark_name(directory)
+        if not name:
+            raise ValueError(f"No benchmark name found in {directory}")
+        results = directory.with_name("results.jsonl")
+        if results.is_file():
+            for sibling in directory.parent.glob("eval-*.json"):
+                if sibling.is_file() and not sibling.samefile(directory) and extract_benchmark_name(sibling):
+                    raise ValueError(
+                        f"Cannot pair {results} with {directory.name}: {sibling.name} shares the same results file. "
+                        "Keep each run's bundle and per-sample results in their own directory."
+                    )
+        return {name: directory}
+
     bundles: dict[str, Path] = {}
 
     def _register(p: Path) -> None:
@@ -66,10 +80,12 @@ def extract_benchmark_name(bundle_path: Path) -> str | None:
     """Read the benchmark name from an eval bundle JSON file."""
     try:
         data = json.loads(bundle_path.read_text(encoding="utf-8"))
-        return data.get("benchmark", {}).get("name")
     except (json.JSONDecodeError, OSError) as e:
         logger.warning("Failed to read bundle %s: %s", bundle_path, e)
         return None
+    benchmark = data.get("benchmark") if isinstance(data, dict) else None
+    name = benchmark.get("name") if isinstance(benchmark, dict) else None
+    return name if isinstance(name, str) and name else None
 
 
 def match_bundles(
