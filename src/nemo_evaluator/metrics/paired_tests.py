@@ -246,7 +246,8 @@ def power_80_factor(alpha: float = SIGNIFICANCE_THRESHOLD) -> float:
         return POWER_80_FACTOR
     if not 0 < alpha < 1:
         raise ValueError(f"alpha must be in (0, 1), got {alpha}")
-    return NormalDist().inv_cdf(1 - alpha) + NormalDist().inv_cdf(0.8)
+    # -inv_cdf(alpha), not inv_cdf(1 - alpha): 1 - alpha rounds to 1.0 for very small alpha.
+    return -NormalDist().inv_cdf(alpha) + NormalDist().inv_cdf(0.8)
 
 
 def mde_estimate(n_discordant: int, n_paired: int, alpha: float = SIGNIFICANCE_THRESHOLD) -> float:
@@ -258,3 +259,17 @@ def mde_estimate(n_discordant: int, n_paired: int, alpha: float = SIGNIFICANCE_T
     if n_discordant <= 0 or n_paired <= 0:
         return 1.0
     return power_80_factor(alpha) * math.sqrt(n_discordant) / n_paired
+
+
+def mde_from_deltas(deltas: list[float], alpha: float = SIGNIFICANCE_THRESHOLD) -> float:
+    """Minimum detectable mean paired difference at 80% power for the sign-flip permutation test.
+
+    Under the sign-flip null, ``sum(deltas)`` has variance ``sum(d ** 2)``, so the test needs a
+    mean difference of about ``power_80_factor(alpha) * sqrt(sum(d ** 2)) / n``. For 0/1 outcomes
+    this equals ``mde_estimate(n_discordant, n_paired, alpha)``.
+    """
+    n = len(deltas)
+    sum_sq = math.fsum(d * d for d in deltas)
+    if n == 0 or sum_sq <= 0:
+        return 1.0
+    return power_80_factor(alpha) * math.sqrt(sum_sq) / n

@@ -30,8 +30,10 @@ from nemo_evaluator.metrics.paired_tests import (
     McNemarResult,
     mcnemar_test,
     mde_estimate,
+    mde_from_deltas,
     power_80_factor,
 )
+from nemo_evaluator.reports.regression import render_markdown
 
 
 def _write_bundle(path: Path, run_id: str, scores: dict, categories=None, name="test"):
@@ -398,11 +400,20 @@ class TestMdeScale:
         return _make_paired_dirs(tmp_path, base, cand)
 
     def test_well_powered_comparison_is_not_inconclusive(self, tmp_path):
-        # 1000 paired items, 100 discordant (52 vs 48): the test can detect ~2.5%, practical threshold 2%.
+        # 1000 paired items, 100 discordant (52 vs 48): the test can detect ~2.5%, practical threshold 3%.
         b, c = self._paired_runs(tmp_path, 1000, 52, 48)
-        report = compare_runs(b, c, min_effect=0.02)
+        report = compare_runs(b, c, min_effect=0.03)
         assert report["mcnemar"]["n_discordant"] == 100
         assert report["verdict"] == "PASS"
+        assert report["mde"] == pytest.approx(0.0249, abs=1e-4)
+
+    def test_mde_just_above_threshold_is_inconclusive(self, tmp_path):
+        # Same run, practical threshold 2%: the ~2.5% MDE cannot detect it, so a non-significant
+        # result must not PASS.
+        b, c = self._paired_runs(tmp_path, 1000, 52, 48)
+        report = compare_runs(b, c, min_effect=0.02)
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "~2.5% regression" in report["verdict_reasons"][0]
 
     def test_underpowered_comparison_reports_paired_item_scale(self, tmp_path):
         # 1000 paired items, 10 discordant: detectable ~0.8%, below the 0.2% practical threshold's reach.
@@ -418,14 +429,45 @@ class TestMdeScale:
         assert power_80_factor(0.01) == pytest.approx(2.3263 + 0.8416, abs=1e-3)
         assert mde_estimate(10, 1000, alpha=0.01) > mde_estimate(10, 1000)
 
+    def test_power_factor_handles_very_small_alpha(self):
+        # 1 - 1e-20 rounds to 1.0, where the inverse normal CDF is undefined.
+        assert power_80_factor(1e-20) == pytest.approx(9.262 + 0.8416, abs=1e-2)
+        assert mde_estimate(10, 1000, alpha=1e-20) > mde_estimate(10, 1000, alpha=0.01)
+
     def test_stricter_alpha_keeps_underpowered_comparison_inconclusive(self, tmp_path):
-        # 1000 paired items, 10 discordant (6 vs 4), practical threshold 0.4%: the MDE is ~0.79% at
-        # alpha=0.05 (within 2x the threshold) but ~1.0% at alpha=0.01 (beyond it).
+        # 1000 paired items, 10 discordant (6 vs 4), practical threshold 0.9%: the MDE is ~0.79% at
+        # alpha=0.05 (below the threshold) but ~1.0% at alpha=0.01 (above it).
         b, c = self._paired_runs(tmp_path, 1000, 6, 4)
-        assert compare_runs(b, c, min_effect=0.004)["verdict"] == "PASS"
-        report = compare_runs(b, c, min_effect=0.004, alpha=0.01)
+        assert compare_runs(b, c, min_effect=0.009)["verdict"] == "PASS"
+        report = compare_runs(b, c, min_effect=0.009, alpha=0.01)
         assert report["verdict"] == "INCONCLUSIVE"
         assert "~1.0% regression" in report["verdict_reasons"][0]
+        assert report["mde"] == pytest.approx(0.0100, abs=1e-4)
+
+    def test_markdown_report_uses_the_configured_alpha(self, tmp_path):
+        b, c = self._paired_runs(tmp_path, 1000, 6, 4)
+        report = compare_runs(b, c, min_effect=0.009, alpha=0.01)
+        text = render_markdown(report)
+        assert "cannot reliably detect regressions below ~1.0%" in text
+
+    def test_mde_from_deltas_matches_binomial_on_binary_outcomes(self):
+        deltas = [1.0] * 6 + [-1.0] * 4 + [0.0] * 990
+        assert mde_from_deltas(deltas) == pytest.approx(mde_estimate(10, 1000))
+        assert mde_from_deltas(deltas, alpha=0.01) == pytest.approx(mde_estimate(10, 1000, alpha=0.01))
+        assert mde_from_deltas([0.0] * 5) == 1.0
+
+    def test_permutation_power_uses_all_paired_changes(self):
+        # 1000 items, every score changes by 0.5 (balanced), but only 100 changes cross the
+        # correctness threshold. The permutation test sees all 1000 changes: MDE ~3.9%, not the
+        # ~2.5% a count of 100 threshold crossings would give.
+        rewards = [(0.5, 0.0)] * 50 + [(0.0, 0.5)] * 50 + [(1.0, 0.5)] * 450 + [(0.5, 1.0)] * 450
+        base = {(i, 0): {"reward": b, "expected_answer": str(i)} for i, (b, _) in enumerate(rewards)}
+        cand = {(i, 0): {"reward": c, "expected_answer": str(i)} for i, (_, c) in enumerate(rewards)}
+        report = compare_results(base, cand, min_effect=0.03, test="permutation")
+        assert report["flip_report"]["summary"]["n_regressions"] == 50
+        assert report["mde"] == pytest.approx(2.49 * (1000 * 0.25) ** 0.5 / 1000, rel=1e-3)
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "1000 paired items" in report["verdict_reasons"][0]
 
 
 class TestCompareResults:

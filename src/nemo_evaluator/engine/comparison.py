@@ -42,6 +42,7 @@ from nemo_evaluator.metrics.paired_tests import (
     detect_test,
     mcnemar_test,
     mde_estimate,
+    mde_from_deltas,
     permutation_test,
     power_80_factor,
     sign_test,
@@ -113,6 +114,7 @@ class RegressionReport:
     verdict_reasons: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     threshold: float = _MIN_EFFECT_SIZE  # user's --max-drop value
+    mde: float | None = None  # minimum detectable effect at 80% power, at the configured alpha
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -146,6 +148,8 @@ class RegressionReport:
             d["test_used"] = self.test_used
         if self.test_reason:
             d["test_reason"] = self.test_reason
+        if self.mde is not None:
+            d["mde"] = self.mde
         return d
 
 
@@ -255,6 +259,7 @@ def compare_runs(
     base_has_results = (base_dir / "results.jsonl").exists()
     cand_has_results = (cand_dir / "results.jsonl").exists()
 
+    paired_deltas: list[float] | None = None
     if not base_has_results or not cand_has_results:
         missing = []
         if not base_has_results:
@@ -313,7 +318,9 @@ def compare_runs(
                 "Only aggregate score deltas are available."
             )
 
-    report.verdict, report.verdict_reasons = _compute_verdict(report, min_effect, alpha=alpha)
+    report.verdict, report.verdict_reasons = _compute_verdict(
+        report, min_effect, alpha=alpha, paired_deltas=paired_deltas
+    )
 
     return report.to_dict()
 
@@ -338,6 +345,7 @@ def compare_results(
     report = RegressionReport()
     selected_test = test if test != "auto" else detect_test(base_agg, cand_agg)
     report.test_used = selected_test
+    paired_deltas: list[float] | None = None
 
     flip = build_flip_report(base_agg, cand_agg, threshold=reward_threshold)
     report.flip_report = flip
@@ -354,7 +362,9 @@ def compare_results(
         else:
             report.permutation_result = permutation_test(paired_deltas, alpha=alpha)
 
-    report.verdict, report.verdict_reasons = _compute_verdict(report, min_effect, alpha=alpha)
+    report.verdict, report.verdict_reasons = _compute_verdict(
+        report, min_effect, alpha=alpha, paired_deltas=paired_deltas
+    )
     return report.to_dict()
 
 
@@ -551,12 +561,14 @@ def _compute_verdict(
     report: RegressionReport,
     min_effect: float,
     alpha: float = SIGNIFICANCE_THRESHOLD,
+    paired_deltas: list[float] | None = None,
 ) -> tuple[str, list[str]]:
     """Compute PASS / WARN / BLOCK / INCONCLUSIVE verdict.
 
     Dispatches to the appropriate test result based on report.test_used.
     BLOCK requires p < alpha AND |effect| > min_effect.
     INCONCLUSIVE when test lacks power to detect min_effect.
+    Sets ``report.mde`` to the minimum detectable effect used for that check.
     """
     s = report.flip_report.summary if report.flip_report else None
     if s is None:
@@ -574,6 +586,9 @@ def _compute_verdict(
         significant = pr.significant
         effect_size = pr.effect_size
         n_discordant = s.n_regressions + s.n_improvements
+        if paired_deltas is not None:
+            # The permutation test uses every nonzero paired change, not only threshold crossings.
+            n_discordant = sum(1 for d in paired_deltas if d != 0)
     elif report.test_used == "sign" and report.sign_test_result:
         sr = report.sign_test_result
         p_value = sr.p_value
@@ -595,8 +610,13 @@ def _compute_verdict(
     if n_discordant == 0:
         return "PASS", ["no discordant pairs; baseline and candidate produced identical per-sample results"]
 
-    mde = mde_estimate(n_discordant, s.n_paired, alpha=alpha)
-    underpowered = mde > min_effect * 2
+    use_deltas = report.test_used == "permutation" and paired_deltas is not None
+    if use_deltas:
+        mde = mde_from_deltas(paired_deltas, alpha=alpha)
+    else:
+        mde = mde_estimate(n_discordant, s.n_paired, alpha=alpha)
+    report.mde = mde
+    underpowered = mde > min_effect
 
     reasons: list[str] = []
 
@@ -608,6 +628,18 @@ def _compute_verdict(
     if significant:
         reasons.append(f"{test_label} p={p_value:.4f} (significant) but effect below practical threshold")
         return "WARN", reasons
+
+    if underpowered and use_deltas:
+        # Paired items needed at the observed mean squared change.
+        mean_sq = math.fsum(d * d for d in paired_deltas) / len(paired_deltas)
+        n_needed = max(1, math.ceil(power_80_factor(alpha) ** 2 * mean_sq / min_effect**2))
+        reasons.append(
+            f"Test underpowered: {len(paired_deltas)} paired items can detect a mean drop of "
+            f"~{mde * 100:.1f}% at 80% power, but practical threshold is {min_effect * 100:.1f}%. "
+            f"Need ~{n_needed} paired items to detect {min_effect * 100:.1f}%. "
+            f"Increase sample size, add repeats, or use a higher-N proxy benchmark."
+        )
+        return "INCONCLUSIVE", reasons
 
     if underpowered and s.n_paired > 0:
         # Discordant pairs needed at the observed discordance rate (n_discordant / n_paired).
