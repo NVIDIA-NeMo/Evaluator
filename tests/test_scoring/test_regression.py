@@ -468,6 +468,21 @@ class TestMdeScale:
         assert report["mde"] == pytest.approx(2.49 * (1000 * 0.25) ** 0.5 / 1000, rel=1e-3)
         assert report["verdict"] == "INCONCLUSIVE"
         assert "1000 paired items" in report["verdict_reasons"][0]
+        text = render_markdown(report)
+        assert "With only 1000 paired items, this evaluation cannot reliably detect regressions below ~3.9%" in text
+
+    def test_zero_threshold_is_inconclusive_not_an_error(self, tmp_path):
+        # --max-drop 0 cannot be detected at any sample size: a defined verdict, no division by zero.
+        b, c = self._paired_runs(tmp_path, 1000, 6, 4)
+        report = compare_runs(b, c, min_effect=0.0)
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "no finite sample" in report["verdict_reasons"][0]
+
+        base = {(0, 0): {"reward": 0.5, "expected_answer": "a"}}
+        cand = {(0, 0): {"reward": 1.0, "expected_answer": "a"}}
+        report = compare_results(base, cand, min_effect=0.0, test="permutation")
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "no finite sample" in report["verdict_reasons"][0]
 
 
 class TestCompareResults:

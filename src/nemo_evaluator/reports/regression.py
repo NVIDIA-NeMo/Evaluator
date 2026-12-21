@@ -539,9 +539,13 @@ def render_markdown(report: dict[str, Any], **_) -> str:
             mde = report.get("mde")
             if mde is None:
                 mde = mde_estimate(mcnemar.get("n_discordant", 0), n_paired)
+            if report.get("test_used") == "permutation":
+                sample_text = f"{n_paired} paired items"
+            else:
+                sample_text = f"{mcnemar.get('n_discordant', 0)} discordant pairs"
             _w(
-                f"**Not enough data to rule out small regressions.** With only {mcnemar.get('n_discordant', 0)} "
-                f"discordant pairs, this evaluation cannot reliably detect regressions below "
+                f"**Not enough data to rule out small regressions.** With only {sample_text}, "
+                f"this evaluation cannot reliably detect regressions below "
                 f"~{mde * 100:.1f}%. Consider adding more evaluation samples."
             )
         else:

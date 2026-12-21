@@ -629,6 +629,15 @@ def _compute_verdict(
         reasons.append(f"{test_label} p={p_value:.4f} (significant) but effect below practical threshold")
         return "WARN", reasons
 
+    if underpowered and min_effect <= 0:
+        # No finite sample can detect a zero threshold, so there is no sample size to report.
+        reasons.append(
+            f"Test underpowered: the practical threshold is {min_effect * 100:.1f}%, which no finite sample "
+            f"can detect; this evaluation can detect ~{mde * 100:.1f}% at 80% power. "
+            f"Set a positive --max-drop to get a PASS or a sample-size estimate."
+        )
+        return "INCONCLUSIVE", reasons
+
     if underpowered and use_deltas:
         # Paired items needed at the observed mean squared change.
         mean_sq = math.fsum(d * d for d in paired_deltas) / len(paired_deltas)
