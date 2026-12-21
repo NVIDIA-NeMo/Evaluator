@@ -30,7 +30,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from nemo_evaluator.metrics.paired_tests import mde_estimate
 from nemo_evaluator.reports._formatting import bar, style, verdict_color
 
 _TEST_KEY_MAP = {"mcnemar": "mcnemar", "sign": "sign_test", "permutation": "permutation_test"}
@@ -537,17 +536,24 @@ def render_markdown(report: dict[str, Any], **_) -> str:
             )
         elif verdict == "INCONCLUSIVE":
             mde = report.get("mde")
+            test_used = report.get("test_used")
             if mde is None:
-                mde = mde_estimate(mcnemar.get("n_discordant", 0), n_paired)
-            if report.get("test_used") == "permutation":
-                sample_text = f"{n_paired} paired items"
+                # No power estimate from a completed test (e.g. the test did not run).
+                _w("**No power estimate for this comparison.** See the Reason row above.")
             else:
-                sample_text = f"{mcnemar.get('n_discordant', 0)} discordant pairs"
-            _w(
-                f"**Not enough data to rule out small regressions.** With only {sample_text}, "
-                f"this evaluation cannot reliably detect regressions below "
-                f"~{mde * 100:.1f}%. Consider adding more evaluation samples."
-            )
+                if test_used == "permutation":
+                    sample_text = f"{n_paired} paired items"
+                elif test_used == "sign":
+                    sign_result = report.get("sign_test", {})
+                    n_changed = sign_result.get("n_positive", 0) + sign_result.get("n_negative", 0)
+                    sample_text = f"{n_changed} changed paired items"
+                else:
+                    sample_text = f"{mcnemar.get('n_discordant', 0)} discordant pairs"
+                _w(
+                    f"**Not enough data to rule out small regressions.** With only {sample_text}, "
+                    f"this evaluation cannot reliably detect regressions below "
+                    f"~{mde * 100:.1f}%. Consider adding more evaluation samples."
+                )
         else:
             if n_reg > 0:
                 _w(

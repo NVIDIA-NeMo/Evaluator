@@ -610,6 +610,30 @@ def _compute_verdict(
     if n_discordant == 0:
         return "PASS", ["no discordant pairs; baseline and candidate produced identical per-sample results"]
 
+    if not significant and report.test_used == "permutation" and report.permutation_result:
+        n_perm = report.permutation_result.n_permutations
+        if alpha * (n_perm + 1) < 1:
+            # The smallest p-value the test can return is 1 / (n_perm + 1): no power at this alpha.
+            reason = (
+                f"permutation p={p_value:.4f} (not significant), but with {n_perm} permutations the "
+                f"smallest possible p-value is 1/{n_perm + 1}, above alpha={alpha}; "
+                f"the test cannot detect a regression at this alpha"
+            )
+            return "INCONCLUSIVE", [reason]
+
+    if not significant and report.test_used == "sign" and report.sign_test_result:
+        sr = report.sign_test_result
+        if (sr.n_positive, sr.n_negative) != (s.n_regressions, s.n_improvements):
+            # The sign test counts every score change; the practical effect counts only changes
+            # that cross the correctness threshold, so the test's power says nothing about it.
+            reason = (
+                f"sign p={p_value:.4f} (not significant), but it counts {sr.n_positive + sr.n_negative} "
+                f"score changes while the practical effect counts {s.n_regressions + s.n_improvements} "
+                f"correctness flips (net {effect_size * 100:.1f}%), so its power does not apply to "
+                f"the {min_effect * 100:.1f}% threshold"
+            )
+            return "INCONCLUSIVE", [reason]
+
     use_deltas = report.test_used == "permutation" and paired_deltas is not None
     if use_deltas:
         mde = mde_from_deltas(paired_deltas, alpha=alpha)

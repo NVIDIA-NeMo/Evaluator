@@ -471,6 +471,57 @@ class TestMdeScale:
         text = render_markdown(report)
         assert "With only 1000 paired items, this evaluation cannot reliably detect regressions below ~3.9%" in text
 
+    def test_sign_test_power_does_not_cover_correctness_flips(self):
+        # 100 items drop from correct to wrong, 100 improve their score without crossing the
+        # correctness threshold, 800 ties: the sign test sees 100 vs 100 (not significant), but
+        # correctness fell 10 points. Its power is about score signs, so no power-based PASS.
+        rewards = [(1.0, 0.0)] * 100 + [(0.5, 0.8)] * 100 + [(1.0, 1.0)] * 800
+        base = {(i, 0): {"reward": b, "expected_answer": str(i)} for i, (b, _) in enumerate(rewards)}
+        cand = {(i, 0): {"reward": c, "expected_answer": str(i)} for i, (_, c) in enumerate(rewards)}
+        report = compare_results(base, cand, min_effect=0.04, test="sign")
+        assert report["sign_test"]["significant"] is False
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "100 correctness flips (net 10.0%)" in report["verdict_reasons"][0]
+        assert "mde" not in report
+        assert "No power estimate for this comparison" in render_markdown(report)
+
+    def test_sign_test_power_applies_when_every_change_is_a_flip(self):
+        rewards = [(1.0, 0.0)] * 6 + [(0.0, 1.0)] * 4 + [(1.0, 1.0)] * 990
+        base = {(i, 0): {"reward": b, "expected_answer": str(i)} for i, (b, _) in enumerate(rewards)}
+        cand = {(i, 0): {"reward": c, "expected_answer": str(i)} for i, (_, c) in enumerate(rewards)}
+        assert compare_results(base, cand, min_effect=0.009, test="sign")["verdict"] == "PASS"
+        report = compare_results(base, cand, min_effect=0.002, test="sign")
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "With only 10 changed paired items" in render_markdown(report)
+
+    def test_permutation_cannot_resolve_tiny_alpha(self):
+        # 10,000 permutations cannot give p below 1/10,001, so alpha=1e-5 can never be significant.
+        rewards = [(0.5, 0.0)] * 50 + [(0.0, 0.5)] * 50 + [(1.0, 0.5)] * 450 + [(0.5, 1.0)] * 450
+        base = {(i, 0): {"reward": b, "expected_answer": str(i)} for i, (b, _) in enumerate(rewards)}
+        cand = {(i, 0): {"reward": c, "expected_answer": str(i)} for i, (_, c) in enumerate(rewards)}
+        report = compare_results(base, cand, min_effect=0.09, alpha=1e-5, test="permutation")
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "smallest possible p-value is 1/10001" in report["verdict_reasons"][0]
+
+    def test_no_power_estimate_when_the_test_did_not_run(self, tmp_path, monkeypatch):
+        import builtins
+
+        real_import = builtins.__import__
+
+        def mock_import(name, *args, **kwargs):
+            if "scipy" in name:
+                raise ImportError("mocked")
+            return real_import(name, *args, **kwargs)
+
+        b, c = self._paired_runs(tmp_path, 1000, 6, 4)
+        monkeypatch.setattr(builtins, "__import__", mock_import)
+        report = compare_runs(b, c, min_effect=0.002)
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "mde" not in report
+        text = render_markdown(report)
+        assert "No power estimate for this comparison" in text
+        assert "cannot reliably detect" not in text
+
     def test_zero_threshold_is_inconclusive_not_an_error(self, tmp_path):
         # --max-drop 0 cannot be detected at any sample size: a defined verdict, no division by zero.
         b, c = self._paired_runs(tmp_path, 1000, 6, 4)
