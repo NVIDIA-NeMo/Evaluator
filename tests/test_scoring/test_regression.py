@@ -25,7 +25,15 @@ from nemo_evaluator.engine.comparison import (
     load_paired_records,
     write_regression,
 )
-from nemo_evaluator.metrics.paired_tests import McNemarResult, mcnemar_test
+from nemo_evaluator.metrics.paired_tests import (
+    POWER_80_FACTOR,
+    McNemarResult,
+    mcnemar_test,
+    mde_estimate,
+    mde_from_deltas,
+    power_80_factor,
+)
+from nemo_evaluator.reports.regression import render_markdown
 
 
 def _write_bundle(path: Path, run_id: str, scores: dict, categories=None, name="test"):
@@ -363,6 +371,169 @@ class TestPairedAnalysis:
         reg = report["flip_report"]["regressions"][0]
         assert reg.get("baseline_response") == "correct answer here"
         assert reg.get("candidate_response") == "wrong answer"
+
+
+class TestMdeScale:
+    """mde_estimate is on the (b - c) / n_paired scale, the scale of effect_size and min_effect."""
+
+    @pytest.mark.parametrize(
+        ("n_paired", "n_discordant", "exact_mde"),
+        [(1000, 100, 0.0251), (1000, 400, 0.0497), (5000, 300, 0.0087)],
+        ids=["n1000-d100", "n1000-d400", "n5000-d300"],
+    )
+    def test_matches_exact_binomial_mde(self, n_paired, n_discordant, exact_mde):
+        # exact one-sided binomial test, alpha=0.05, 80% power
+        assert mde_estimate(n_discordant, n_paired) == pytest.approx(exact_mde, rel=0.03)
+
+    def test_no_pairs_is_uninformative(self):
+        assert mde_estimate(0, 100) == 1.0
+        assert mde_estimate(10, 0) == 1.0
+
+    @staticmethod
+    def _paired_runs(tmp_path, n_paired, n_regress, n_improve):
+        base = [_record(i, 1.0) for i in range(n_paired)]
+        cand = [_record(i, 1.0) for i in range(n_paired)]
+        for i in range(n_regress):
+            cand[i] = _record(i, 0.0)
+        for i in range(n_regress, n_regress + n_improve):
+            base[i] = _record(i, 0.0)
+        return _make_paired_dirs(tmp_path, base, cand)
+
+    def test_well_powered_comparison_is_not_inconclusive(self, tmp_path):
+        # 1000 paired items, 100 discordant (52 vs 48): the test can detect ~2.5%, practical threshold 3%.
+        b, c = self._paired_runs(tmp_path, 1000, 52, 48)
+        report = compare_runs(b, c, min_effect=0.03)
+        assert report["mcnemar"]["n_discordant"] == 100
+        assert report["verdict"] == "PASS"
+        assert report["mde"] == pytest.approx(0.0249, abs=1e-4)
+
+    def test_mde_just_above_threshold_is_inconclusive(self, tmp_path):
+        # Same run, practical threshold 2%: the ~2.5% MDE cannot detect it, so a non-significant
+        # result must not PASS.
+        b, c = self._paired_runs(tmp_path, 1000, 52, 48)
+        report = compare_runs(b, c, min_effect=0.02)
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "~2.5% regression" in report["verdict_reasons"][0]
+
+    def test_underpowered_comparison_reports_paired_item_scale(self, tmp_path):
+        # 1000 paired items, 10 discordant: detectable ~0.8%, below the 0.2% practical threshold's reach.
+        b, c = self._paired_runs(tmp_path, 1000, 6, 4)
+        report = compare_runs(b, c, min_effect=0.002)
+        assert report["verdict"] == "INCONCLUSIVE"
+        reason = report["verdict_reasons"][0]
+        assert "~0.8% regression" in reason
+        assert "Need ~" in reason
+
+    def test_power_factor_follows_alpha(self):
+        assert power_80_factor() == POWER_80_FACTOR
+        assert power_80_factor(0.01) == pytest.approx(2.3263 + 0.8416, abs=1e-3)
+        assert mde_estimate(10, 1000, alpha=0.01) > mde_estimate(10, 1000)
+
+    def test_power_factor_handles_very_small_alpha(self):
+        # 1 - 1e-20 rounds to 1.0, where the inverse normal CDF is undefined.
+        assert power_80_factor(1e-20) == pytest.approx(9.262 + 0.8416, abs=1e-2)
+        assert mde_estimate(10, 1000, alpha=1e-20) > mde_estimate(10, 1000, alpha=0.01)
+
+    def test_stricter_alpha_keeps_underpowered_comparison_inconclusive(self, tmp_path):
+        # 1000 paired items, 10 discordant (6 vs 4), practical threshold 0.9%: the MDE is ~0.79% at
+        # alpha=0.05 (below the threshold) but ~1.0% at alpha=0.01 (above it).
+        b, c = self._paired_runs(tmp_path, 1000, 6, 4)
+        assert compare_runs(b, c, min_effect=0.009)["verdict"] == "PASS"
+        report = compare_runs(b, c, min_effect=0.009, alpha=0.01)
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "~1.0% regression" in report["verdict_reasons"][0]
+        assert report["mde"] == pytest.approx(0.0100, abs=1e-4)
+
+    def test_markdown_report_uses_the_configured_alpha(self, tmp_path):
+        b, c = self._paired_runs(tmp_path, 1000, 6, 4)
+        report = compare_runs(b, c, min_effect=0.009, alpha=0.01)
+        text = render_markdown(report)
+        assert "cannot reliably detect regressions below ~1.0%" in text
+
+    def test_mde_from_deltas_matches_binomial_on_binary_outcomes(self):
+        deltas = [1.0] * 6 + [-1.0] * 4 + [0.0] * 990
+        assert mde_from_deltas(deltas) == pytest.approx(mde_estimate(10, 1000))
+        assert mde_from_deltas(deltas, alpha=0.01) == pytest.approx(mde_estimate(10, 1000, alpha=0.01))
+        assert mde_from_deltas([0.0] * 5) == 1.0
+
+    def test_permutation_power_uses_all_paired_changes(self):
+        # 1000 items, every score changes by 0.5 (balanced), but only 100 changes cross the
+        # correctness threshold. The permutation test sees all 1000 changes: MDE ~3.9%, not the
+        # ~2.5% a count of 100 threshold crossings would give.
+        rewards = [(0.5, 0.0)] * 50 + [(0.0, 0.5)] * 50 + [(1.0, 0.5)] * 450 + [(0.5, 1.0)] * 450
+        base = {(i, 0): {"reward": b, "expected_answer": str(i)} for i, (b, _) in enumerate(rewards)}
+        cand = {(i, 0): {"reward": c, "expected_answer": str(i)} for i, (_, c) in enumerate(rewards)}
+        report = compare_results(base, cand, min_effect=0.03, test="permutation")
+        assert report["flip_report"]["summary"]["n_regressions"] == 50
+        assert report["mde"] == pytest.approx(2.49 * (1000 * 0.25) ** 0.5 / 1000, rel=1e-3)
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "1000 paired items" in report["verdict_reasons"][0]
+        text = render_markdown(report)
+        assert "With only 1000 paired items, this evaluation cannot reliably detect regressions below ~3.9%" in text
+
+    def test_sign_test_power_does_not_cover_correctness_flips(self):
+        # 100 items drop from correct to wrong, 100 improve their score without crossing the
+        # correctness threshold, 800 ties: the sign test sees 100 vs 100 (not significant), but
+        # correctness fell 10 points. Its power is about score signs, so no power-based PASS.
+        rewards = [(1.0, 0.0)] * 100 + [(0.5, 0.8)] * 100 + [(1.0, 1.0)] * 800
+        base = {(i, 0): {"reward": b, "expected_answer": str(i)} for i, (b, _) in enumerate(rewards)}
+        cand = {(i, 0): {"reward": c, "expected_answer": str(i)} for i, (_, c) in enumerate(rewards)}
+        report = compare_results(base, cand, min_effect=0.04, test="sign")
+        assert report["sign_test"]["significant"] is False
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "100 correctness flips (net 10.0%)" in report["verdict_reasons"][0]
+        assert "mde" not in report
+        assert "No power estimate for this comparison" in render_markdown(report)
+
+    def test_sign_test_power_applies_when_every_change_is_a_flip(self):
+        rewards = [(1.0, 0.0)] * 6 + [(0.0, 1.0)] * 4 + [(1.0, 1.0)] * 990
+        base = {(i, 0): {"reward": b, "expected_answer": str(i)} for i, (b, _) in enumerate(rewards)}
+        cand = {(i, 0): {"reward": c, "expected_answer": str(i)} for i, (_, c) in enumerate(rewards)}
+        assert compare_results(base, cand, min_effect=0.009, test="sign")["verdict"] == "PASS"
+        report = compare_results(base, cand, min_effect=0.002, test="sign")
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "With only 10 changed paired items" in render_markdown(report)
+
+    def test_permutation_cannot_resolve_tiny_alpha(self):
+        # 10,000 permutations cannot give p below 1/10,001, so alpha=1e-5 can never be significant.
+        rewards = [(0.5, 0.0)] * 50 + [(0.0, 0.5)] * 50 + [(1.0, 0.5)] * 450 + [(0.5, 1.0)] * 450
+        base = {(i, 0): {"reward": b, "expected_answer": str(i)} for i, (b, _) in enumerate(rewards)}
+        cand = {(i, 0): {"reward": c, "expected_answer": str(i)} for i, (_, c) in enumerate(rewards)}
+        report = compare_results(base, cand, min_effect=0.09, alpha=1e-5, test="permutation")
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "smallest possible p-value is 1/10001" in report["verdict_reasons"][0]
+
+    def test_no_power_estimate_when_the_test_did_not_run(self, tmp_path, monkeypatch):
+        import builtins
+
+        real_import = builtins.__import__
+
+        def mock_import(name, *args, **kwargs):
+            if "scipy" in name:
+                raise ImportError("mocked")
+            return real_import(name, *args, **kwargs)
+
+        b, c = self._paired_runs(tmp_path, 1000, 6, 4)
+        monkeypatch.setattr(builtins, "__import__", mock_import)
+        report = compare_runs(b, c, min_effect=0.002)
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "mde" not in report
+        text = render_markdown(report)
+        assert "No power estimate for this comparison" in text
+        assert "cannot reliably detect" not in text
+
+    def test_zero_threshold_is_inconclusive_not_an_error(self, tmp_path):
+        # --max-drop 0 cannot be detected at any sample size: a defined verdict, no division by zero.
+        b, c = self._paired_runs(tmp_path, 1000, 6, 4)
+        report = compare_runs(b, c, min_effect=0.0)
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "no finite sample" in report["verdict_reasons"][0]
+
+        base = {(0, 0): {"reward": 0.5, "expected_answer": "a"}}
+        cand = {(0, 0): {"reward": 1.0, "expected_answer": "a"}}
+        report = compare_results(base, cand, min_effect=0.0, test="permutation")
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "no finite sample" in report["verdict_reasons"][0]
 
 
 class TestCompareResults:
