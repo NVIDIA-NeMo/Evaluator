@@ -26,7 +26,8 @@ TAG = "refs/tags/docs/v0.4.0"
 TAG_SHA = "1" * 40
 MAIN_SHA = "2" * 40
 RELEASE_SHA = "3" * 40
-OFF_BRANCH_ERROR = "::error::The tagged commit is not on main or another protected branch."
+OTHER_SHA = "4" * 40
+OFF_BRANCH_ERROR = "::error::The tagged commit is not on main or a protected release branch."
 UNRESOLVED_ERROR = "::error::Input tag does not name a commit in this repository."
 
 FAKE_GH = r'''#!/usr/bin/env python3
@@ -64,7 +65,7 @@ def routes(
     *,
     resolved: str = TAG_SHA,
     main_protected: bool = True,
-    protected: tuple[str, ...] = (MAIN_SHA,),
+    protected: tuple[tuple[str, str], ...] = (("main", MAIN_SHA),),
 ) -> dict[str, list[object]]:
     """Build the API answers for one scenario.
 
@@ -72,15 +73,16 @@ def routes(
         statuses: Compare status of the tagged commit against each branch head SHA.
         resolved: The SHA the commits endpoint returns for the tag.
         main_protected: Whether main reports branch protection.
-        protected: Head SHAs of the protected branches the listing returns.
+        protected: ``(name, head SHA)`` of each protected branch the listing returns.
 
     Returns:
         ``{path: [HTTP status, JSON body]}``.
     """
+    listing = [{"name": name, "protected": True, "commit": {"sha": sha}} for name, sha in protected]
     answers: dict[str, list[object]] = {
         api(f"commits/{TAG}"): [200, {"sha": resolved}],
         api("branches/main"): [200, {"name": "main", "protected": main_protected, "commit": {"sha": MAIN_SHA}}],
-        api("branches?protected=true&per_page=100"): [200, [{"commit": {"sha": sha}} for sha in protected]],
+        api("branches?protected=true&per_page=100"): [200, listing],
     }
     for branch_sha, status in statuses.items():
         answers[api(f"compare/{TAG_SHA}...{branch_sha}")] = [200, {"status": status}]
@@ -126,7 +128,7 @@ def run_guard(answers: dict[str, list[object]], tag: str = TAG) -> tuple[subproc
 
 @unittest.skipUnless(shutil.which("jq"), "jq applies the gh --jq filters")
 class DocsTagGuard(unittest.TestCase):
-    """Publish a docs tag only from a commit on main or another protected branch."""
+    """Publish a docs tag only from a commit on main or a protected release branch."""
 
     def test_guard_feeds_the_only_checkout(self) -> None:
         """The guard runs for a tag, before the only checkout, which uses its verified SHA."""
@@ -149,17 +151,47 @@ class DocsTagGuard(unittest.TestCase):
                 self.assertEqual(output, f"sha={TAG_SHA}\n")
                 self.assertFalse(any(api("branches?protected=true&per_page=100") in call for call in calls))
 
-    def test_commit_on_another_protected_branch_passes(self) -> None:
-        """A tag on a protected release branch publishes its commit."""
-        answers = routes({MAIN_SHA: "diverged", RELEASE_SHA: "ahead"}, protected=(MAIN_SHA, RELEASE_SHA))
+    def test_commit_on_a_release_branch_passes(self) -> None:
+        """A tag on a protected rX.Y.Z release branch publishes its commit."""
+        answers = routes(
+            {MAIN_SHA: "diverged", RELEASE_SHA: "ahead"},
+            protected=(("main", MAIN_SHA), ("r0.3.0", RELEASE_SHA)),
+        )
         result, output, _ = run_guard(answers)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(output, f"sha={TAG_SHA}\n")
 
+    def test_commit_only_on_another_protected_branch_fails(self) -> None:
+        """A protected branch that is neither main nor a release branch never vouches for a tag."""
+        names = (
+            "deploy-release/982ddf9f-d016-43ce-935f-ef7d9552bb60",
+            "nemo-rl-bump-1234",
+            "fake-release/982ddf9f-d016-43ce-935f-ef7d9552bb60",
+            "main-legacy",
+            "dev/0.3.0",
+            "r0.3.0rc0",
+            "core_r0.3.0",
+            "v1.4.0",
+        )
+        for name in names:
+            with self.subTest(branch=name):
+                answers = routes(
+                    {MAIN_SHA: "diverged", RELEASE_SHA: "behind", OTHER_SHA: "ahead"},
+                    protected=(("main", MAIN_SHA), ("r0.3.0", RELEASE_SHA), (name, OTHER_SHA)),
+                )
+                result, output, calls = run_guard(answers)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output, "")
+                self.assertIn(OFF_BRANCH_ERROR, result.stdout)
+                self.assertFalse(any(OTHER_SHA in json.dumps(call) for call in calls))
+
     def test_commit_off_protected_branches_fails(self) -> None:
-        """A tag on no protected branch, or on an unprotected main, fails before any checkout."""
+        """A tag on no release branch, or on an unprotected main, fails before any checkout."""
         scenarios = {
-            "diverged": routes({MAIN_SHA: "diverged", RELEASE_SHA: "behind"}, protected=(MAIN_SHA, RELEASE_SHA)),
+            "diverged": routes(
+                {MAIN_SHA: "diverged", RELEASE_SHA: "behind"},
+                protected=(("main", MAIN_SHA), ("r0.3.0", RELEASE_SHA)),
+            ),
             "unprotected main": routes({MAIN_SHA: "ahead"}, main_protected=False, protected=()),
         }
         for name, answers in scenarios.items():
