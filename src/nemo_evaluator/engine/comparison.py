@@ -35,7 +35,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 from nemo_evaluator.metrics.paired_tests import (
-    POWER_80_FACTOR,
     SIGNIFICANCE_THRESHOLD,
     McNemarResult,
     PermutationResult,
@@ -44,6 +43,7 @@ from nemo_evaluator.metrics.paired_tests import (
     mcnemar_test,
     mde_estimate,
     permutation_test,
+    power_80_factor,
     sign_test,
 )
 
@@ -313,7 +313,7 @@ def compare_runs(
                 "Only aggregate score deltas are available."
             )
 
-    report.verdict, report.verdict_reasons = _compute_verdict(report, min_effect)
+    report.verdict, report.verdict_reasons = _compute_verdict(report, min_effect, alpha=alpha)
 
     return report.to_dict()
 
@@ -354,7 +354,7 @@ def compare_results(
         else:
             report.permutation_result = permutation_test(paired_deltas, alpha=alpha)
 
-    report.verdict, report.verdict_reasons = _compute_verdict(report, min_effect)
+    report.verdict, report.verdict_reasons = _compute_verdict(report, min_effect, alpha=alpha)
     return report.to_dict()
 
 
@@ -550,6 +550,7 @@ def _make_flip_entry(
 def _compute_verdict(
     report: RegressionReport,
     min_effect: float,
+    alpha: float = SIGNIFICANCE_THRESHOLD,
 ) -> tuple[str, list[str]]:
     """Compute PASS / WARN / BLOCK / INCONCLUSIVE verdict.
 
@@ -594,7 +595,7 @@ def _compute_verdict(
     if n_discordant == 0:
         return "PASS", ["no discordant pairs; baseline and candidate produced identical per-sample results"]
 
-    mde = mde_estimate(n_discordant, s.n_paired)
+    mde = mde_estimate(n_discordant, s.n_paired, alpha=alpha)
     underpowered = mde > min_effect * 2
 
     reasons: list[str] = []
@@ -610,7 +611,7 @@ def _compute_verdict(
 
     if underpowered and s.n_paired > 0:
         # Discordant pairs needed at the observed discordance rate (n_discordant / n_paired).
-        n_needed = max(1, math.ceil((POWER_80_FACTOR * n_discordant / s.n_paired / min_effect) ** 2))
+        n_needed = max(1, math.ceil((power_80_factor(alpha) * n_discordant / s.n_paired / min_effect) ** 2))
         reasons.append(
             f"Test underpowered: {n_discordant} discordant pairs can detect "
             f"~{mde * 100:.1f}% regression at 80% power, but practical threshold is {min_effect * 100:.1f}%. "

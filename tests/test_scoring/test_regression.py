@@ -25,7 +25,13 @@ from nemo_evaluator.engine.comparison import (
     load_paired_records,
     write_regression,
 )
-from nemo_evaluator.metrics.paired_tests import McNemarResult, mcnemar_test, mde_estimate
+from nemo_evaluator.metrics.paired_tests import (
+    POWER_80_FACTOR,
+    McNemarResult,
+    mcnemar_test,
+    mde_estimate,
+    power_80_factor,
+)
 
 
 def _write_bundle(path: Path, run_id: str, scores: dict, categories=None, name="test"):
@@ -406,6 +412,20 @@ class TestMdeScale:
         reason = report["verdict_reasons"][0]
         assert "~0.8% regression" in reason
         assert "Need ~" in reason
+
+    def test_power_factor_follows_alpha(self):
+        assert power_80_factor() == POWER_80_FACTOR
+        assert power_80_factor(0.01) == pytest.approx(2.3263 + 0.8416, abs=1e-3)
+        assert mde_estimate(10, 1000, alpha=0.01) > mde_estimate(10, 1000)
+
+    def test_stricter_alpha_keeps_underpowered_comparison_inconclusive(self, tmp_path):
+        # 1000 paired items, 10 discordant (6 vs 4), practical threshold 0.4%: the MDE is ~0.79% at
+        # alpha=0.05 (within 2x the threshold) but ~1.0% at alpha=0.01 (beyond it).
+        b, c = self._paired_runs(tmp_path, 1000, 6, 4)
+        assert compare_runs(b, c, min_effect=0.004)["verdict"] == "PASS"
+        report = compare_runs(b, c, min_effect=0.004, alpha=0.01)
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "~1.0% regression" in report["verdict_reasons"][0]
 
 
 class TestCompareResults:

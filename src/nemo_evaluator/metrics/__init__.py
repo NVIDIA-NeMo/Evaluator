@@ -25,15 +25,16 @@ from nemo_evaluator.metrics.paired_tests import (
     mcnemar_test,
     mde_estimate,
     permutation_test,
+    power_80_factor,
     sign_test,
 )
 from nemo_evaluator.metrics.pass_at_k import pass_at_k
 
 __all__ = [
-    "McNemarResult",
     "POWER_80_FACTOR",
-    "PermutationResult",
     "SIGNIFICANCE_THRESHOLD",
+    "McNemarResult",
+    "PermutationResult",
     "SignTestResult",
     "bootstrap_ci",
     "category_breakdown",
@@ -44,6 +45,7 @@ __all__ = [
     "mde_estimate",
     "pass_at_k",
     "permutation_test",
+    "power_80_factor",
     "sample_level_ci",
     "sign_test",
 ]

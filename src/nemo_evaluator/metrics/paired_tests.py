@@ -34,6 +34,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import asdict, dataclass
+from statistics import NormalDist
 from typing import Any, Literal
 
 import numpy as np
@@ -236,12 +237,24 @@ def detect_test(
     return "mcnemar"
 
 
-def mde_estimate(n_discordant: int, n_paired: int) -> float:
+def power_80_factor(alpha: float = SIGNIFICANCE_THRESHOLD) -> float:
+    """``z_(1-alpha) + z_0.8`` for the one-sided test at ``alpha`` with 80% power.
+
+    Equals ``POWER_80_FACTOR`` at the default ``alpha``.
+    """
+    if alpha == SIGNIFICANCE_THRESHOLD:
+        return POWER_80_FACTOR
+    if not 0 < alpha < 1:
+        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+    return NormalDist().inv_cdf(1 - alpha) + NormalDist().inv_cdf(0.8)
+
+
+def mde_estimate(n_discordant: int, n_paired: int, alpha: float = SIGNIFICANCE_THRESHOLD) -> float:
     """Minimum detectable ``(b - c) / n_paired`` at 80% power for the one-sided binomial test.
 
     On the same scale as ``McNemarResult.effect_size`` and ``min_effect``. Normal
-    approximation: the test needs ``b - c`` of about ``POWER_80_FACTOR * sqrt(n_discordant)``.
+    approximation: the test needs ``b - c`` of about ``power_80_factor(alpha) * sqrt(n_discordant)``.
     """
     if n_discordant <= 0 or n_paired <= 0:
         return 1.0
-    return POWER_80_FACTOR * math.sqrt(n_discordant) / n_paired
+    return power_80_factor(alpha) * math.sqrt(n_discordant) / n_paired
