@@ -41,7 +41,7 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 SIGNIFICANCE_THRESHOLD = 0.05
-POWER_80_FACTOR = 2.8  # z_alpha + z_beta for alpha=0.05 one-sided, 80% power
+POWER_80_FACTOR = 2.49  # z_alpha + z_beta = 1.645 + 0.842 for alpha=0.05 one-sided, 80% power
 
 
 @dataclass
@@ -236,8 +236,12 @@ def detect_test(
     return "mcnemar"
 
 
-def mde_estimate(n_discordant: int) -> float:
-    """Minimum detectable effect at 80% power for one-sided binomial."""
-    if n_discordant <= 0:
+def mde_estimate(n_discordant: int, n_paired: int) -> float:
+    """Minimum detectable ``(b - c) / n_paired`` at 80% power for the one-sided binomial test.
+
+    On the same scale as ``McNemarResult.effect_size`` and ``min_effect``. Normal
+    approximation: the test needs ``b - c`` of about ``POWER_80_FACTOR * sqrt(n_discordant)``.
+    """
+    if n_discordant <= 0 or n_paired <= 0:
         return 1.0
-    return POWER_80_FACTOR / math.sqrt(max(1, n_discordant))
+    return POWER_80_FACTOR * math.sqrt(n_discordant) / n_paired

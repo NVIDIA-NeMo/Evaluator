@@ -539,7 +539,7 @@ def render_markdown(report: dict[str, Any], **_) -> str:
             _w(
                 f"**Not enough data to rule out small regressions.** With only {mcnemar.get('n_discordant', 0)} "
                 f"discordant pairs, this evaluation cannot reliably detect regressions below "
-                f"~{mde_estimate(mcnemar.get('n_discordant', 0)) * 100:.1f}%. Consider adding more evaluation samples."
+                f"~{mde_estimate(mcnemar.get('n_discordant', 0), n_paired) * 100:.1f}%. Consider adding more evaluation samples."
             )
         else:
             if n_reg > 0:

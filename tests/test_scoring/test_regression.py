@@ -25,7 +25,7 @@ from nemo_evaluator.engine.comparison import (
     load_paired_records,
     write_regression,
 )
-from nemo_evaluator.metrics.paired_tests import McNemarResult, mcnemar_test
+from nemo_evaluator.metrics.paired_tests import McNemarResult, mcnemar_test, mde_estimate
 
 
 def _write_bundle(path: Path, run_id: str, scores: dict, categories=None, name="test"):
@@ -363,6 +363,49 @@ class TestPairedAnalysis:
         reg = report["flip_report"]["regressions"][0]
         assert reg.get("baseline_response") == "correct answer here"
         assert reg.get("candidate_response") == "wrong answer"
+
+
+class TestMdeScale:
+    """mde_estimate is on the (b - c) / n_paired scale, the scale of effect_size and min_effect."""
+
+    @pytest.mark.parametrize(
+        ("n_paired", "n_discordant", "exact_mde"),
+        [(1000, 100, 0.0251), (1000, 400, 0.0497), (5000, 300, 0.0087)],
+        ids=["n1000-d100", "n1000-d400", "n5000-d300"],
+    )
+    def test_matches_exact_binomial_mde(self, n_paired, n_discordant, exact_mde):
+        # exact one-sided binomial test, alpha=0.05, 80% power
+        assert mde_estimate(n_discordant, n_paired) == pytest.approx(exact_mde, rel=0.03)
+
+    def test_no_pairs_is_uninformative(self):
+        assert mde_estimate(0, 100) == 1.0
+        assert mde_estimate(10, 0) == 1.0
+
+    @staticmethod
+    def _paired_runs(tmp_path, n_paired, n_regress, n_improve):
+        base = [_record(i, 1.0) for i in range(n_paired)]
+        cand = [_record(i, 1.0) for i in range(n_paired)]
+        for i in range(n_regress):
+            cand[i] = _record(i, 0.0)
+        for i in range(n_regress, n_regress + n_improve):
+            base[i] = _record(i, 0.0)
+        return _make_paired_dirs(tmp_path, base, cand)
+
+    def test_well_powered_comparison_is_not_inconclusive(self, tmp_path):
+        # 1000 paired items, 100 discordant (52 vs 48): the test can detect ~2.5%, practical threshold 2%.
+        b, c = self._paired_runs(tmp_path, 1000, 52, 48)
+        report = compare_runs(b, c, min_effect=0.02)
+        assert report["mcnemar"]["n_discordant"] == 100
+        assert report["verdict"] == "PASS"
+
+    def test_underpowered_comparison_reports_paired_item_scale(self, tmp_path):
+        # 1000 paired items, 10 discordant: detectable ~0.8%, below the 0.2% practical threshold's reach.
+        b, c = self._paired_runs(tmp_path, 1000, 6, 4)
+        report = compare_runs(b, c, min_effect=0.002)
+        assert report["verdict"] == "INCONCLUSIVE"
+        reason = report["verdict_reasons"][0]
+        assert "~0.8% regression" in reason
+        assert "Need ~" in reason
 
 
 class TestCompareResults:

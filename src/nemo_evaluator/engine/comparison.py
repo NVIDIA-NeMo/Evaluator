@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -593,7 +594,7 @@ def _compute_verdict(
     if n_discordant == 0:
         return "PASS", ["no discordant pairs; baseline and candidate produced identical per-sample results"]
 
-    mde = mde_estimate(n_discordant)
+    mde = mde_estimate(n_discordant, s.n_paired)
     underpowered = mde > min_effect * 2
 
     reasons: list[str] = []
@@ -608,7 +609,8 @@ def _compute_verdict(
         return "WARN", reasons
 
     if underpowered and s.n_paired > 0:
-        n_needed = max(1, int((POWER_80_FACTOR / min_effect) ** 2))
+        # Discordant pairs needed at the observed discordance rate (n_discordant / n_paired).
+        n_needed = max(1, math.ceil((POWER_80_FACTOR * n_discordant / s.n_paired / min_effect) ** 2))
         reasons.append(
             f"Test underpowered: {n_discordant} discordant pairs can detect "
             f"~{mde * 100:.1f}% regression at 80% power, but practical threshold is {min_effect * 100:.1f}%. "
