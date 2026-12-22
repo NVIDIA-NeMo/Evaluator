@@ -292,6 +292,12 @@ class TestPairedAnalysis:
         assert any("empty" in w.lower() or "unparseable" in w.lower() for w in report["warnings"])
         assert report.get("flip_report") is None
 
+    def test_disjoint_samples_are_inconclusive(self, tmp_path):
+        b, c = _make_paired_dirs(tmp_path, [_record(0, 1.0)], [_record(1, 1.0)])
+        report = compare_runs(b, c)
+        assert report["flip_report"]["summary"]["n_paired"] == 0
+        assert report["verdict"] == "INCONCLUSIVE"
+
     def test_partial_overlap(self, tmp_path):
         base = [_record(i, 1.0) for i in range(10)]
         cand = [_record(i, 1.0) for i in range(5, 15)]
