@@ -3,7 +3,8 @@
 ## Setup
 
 ```bash
-git clone <repo-url> && cd nemo-evaluator-next
+git clone https://github.com/NVIDIA-NeMo/Evaluator.git
+cd Evaluator
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 ```
