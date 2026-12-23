@@ -16,6 +16,7 @@
 
 import json
 
+import pytest
 from click.testing import CliRunner
 
 from nemo_evaluator.cli.regression import compare_cmd
@@ -116,6 +117,22 @@ class TestSingleBenchmarkCompare:
 
 
 class TestMultiBenchmarkCompare:
+    @pytest.mark.parametrize("baseline_is_file", [True, False], ids=["baseline-file", "candidate-file"])
+    def test_explicit_bundle_against_multi_benchmark_directory(self, tmp_path, baseline_is_file):
+        baseline, candidate = _make_multi_benchmark(tmp_path, {"gsm8k": (0.8, 0.8), "mmlu": (0.9, 0.9)})
+        if baseline_is_file:
+            baseline = baseline / "mmlu" / "eval-mmlu.json"
+        else:
+            candidate = candidate / "mmlu" / "eval-mmlu.json"
+        output = tmp_path / "comparison.json"
+
+        result = CliRunner().invoke(
+            compare_cmd, [str(baseline), str(candidate), "--no-report", "--output", str(output)]
+        )
+
+        assert result.exit_code == 0
+        assert set(json.loads(output.read_text())) == {"mmlu"}
+
     def test_compares_all_matched_benchmarks(self, tmp_path):
         baseline, candidate = _make_multi_benchmark(
             tmp_path,
