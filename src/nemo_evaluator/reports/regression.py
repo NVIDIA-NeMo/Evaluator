@@ -91,27 +91,30 @@ def build_summary_sentence(
 
     if not category_deltas:
         if n_reg == 0:
-            return "No regressions detected across all problems."
+            return "No regressions detected among paired problems."
         return None
 
     held = [c for c, v in sorted(category_deltas.items()) if v["delta"] >= -threshold]
     broke = [c for c, v in sorted(category_deltas.items()) if v["delta"] < -threshold]
 
     if not broke and n_reg == 0:
-        return f"All capabilities held ({', '.join(held)})."
+        return f"All compared categories held ({', '.join(held)})."
 
     if not broke and n_reg > 0:
-        return f"All capabilities held. {n_reg} problem(s) flipped but within normal variation for {n_paired} samples."
+        return f"All compared categories held. {n_reg} problem(s) flipped among {n_paired} paired samples."
 
     parts = []
     if held:
         parts.append(f"Safe for {', '.join(held)}.")
 
-    cat_bd = summary.get("category_breakdown", {})
+    cat_bd = summary.get("category_breakdown") or {}
     for cat in broke:
         delta_pct = abs(category_deltas[cat]["delta"]) * 100
         cat_reg = cat_bd.get(cat, {}).get("regressions", 0)
-        parts.append(f"{cat} regresses {delta_pct:.1f}% ({cat_reg} problems).")
+        if cat_reg:
+            parts.append(f"{cat} regresses {delta_pct:.1f}% ({cat_reg} problems).")
+        else:
+            parts.append(f"{cat} mean reward fell by {delta_pct:.1f} percentage points.")
 
     return " ".join(parts) if parts else None
 
@@ -436,7 +439,7 @@ def render_text(report: dict[str, Any], **opts) -> str:
                 )
             )
         else:
-            lines.append(style("No regressions detected.", fg="green"))
+            lines.append(style("No regressions detected among paired problems.", fg="green"))
 
     return "\n".join(lines)
 
