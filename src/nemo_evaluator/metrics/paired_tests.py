@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 SIGNIFICANCE_THRESHOLD = 0.05
 POWER_80_FACTOR = 2.8  # z_alpha + z_beta for alpha=0.05 one-sided, 80% power
+_MAX_PERMUTATION_CELLS = 1_000_000  # About 8 MiB per 64-bit array.
 
 
 @dataclass
@@ -191,20 +192,27 @@ def permutation_test(
     the permutation distribution. Uses only numpy (no scipy required).
     """
     deltas = np.array(paired_deltas, dtype=np.float64)
-    observed_mean = float(deltas.mean())
     n = len(deltas)
 
     if n == 0:
         return PermutationResult(observed_mean_diff=0.0, p_value=1.0, significant=False)
+    if n_permutations < 0:
+        raise ValueError("n_permutations must be non-negative")
 
+    observed_mean = float(deltas.mean())
     std = float(deltas.std(ddof=1)) if n > 1 else 0.0
     effect_size = round(observed_mean / std, 6) if std > 0 else None
 
     rng = np.random.default_rng(seed)
-    signs = rng.choice([-1, 1], size=(n_permutations, n))
-    perm_means = (signs * deltas).mean(axis=1)
+    # Keep whole permutations together so batching preserves the seeded draws and row means.
+    batch_size = max(1, _MAX_PERMUTATION_CELLS // n)
+    exceedances = 0
+    for start in range(0, n_permutations, batch_size):
+        size = min(batch_size, n_permutations - start)
+        perm_means = (rng.choice([-1, 1], size=(size, n)) * deltas).mean(axis=1)
+        exceedances += np.count_nonzero(perm_means >= observed_mean)
 
-    p_value = float((perm_means >= observed_mean).sum() + 1) / (n_permutations + 1)
+    p_value = float(exceedances + 1) / (n_permutations + 1)
 
     return PermutationResult(
         observed_mean_diff=round(observed_mean, 6),
