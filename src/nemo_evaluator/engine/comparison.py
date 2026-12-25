@@ -233,19 +233,24 @@ def compare_runs(
                     pass
 
     # Category deltas
-    b_cats = base.get("benchmark", {}).get("categories", {})
-    c_cats = cand.get("benchmark", {}).get("categories", {})
-    if b_cats or c_cats:
+    b_cats = base.get("benchmark", {}).get("categories") or {}
+    c_cats = cand.get("benchmark", {}).get("categories") or {}
+    if isinstance(b_cats, dict) and isinstance(c_cats, dict):
         cat_deltas = {}
-        all_cats = (
-            set(list(b_cats.keys()) + list(c_cats.keys()))
-            if isinstance(b_cats, dict) and isinstance(c_cats, dict)
-            else set()
-        )
-        for cat in all_cats:
-            bm = b_cats.get(cat, {}).get("mean_reward", 0)
-            cm = c_cats.get(cat, {}).get("mean_reward", 0)
-            cat_deltas[cat] = {"baseline": bm, "candidate": cm, "delta": round(cm - bm, 4)}
+        missing: dict[str, list[str]] = {"baseline": [], "candidate": []}
+        for cat in sorted(b_cats.keys() | c_cats.keys()):
+            bv, cv = b_cats.get(cat), c_cats.get(cat)
+            bm = bv.get("mean_reward") if isinstance(bv, dict) else None
+            cm = cv.get("mean_reward") if isinstance(cv, dict) else None
+            if bm is None:
+                missing["baseline"].append(cat)
+            if cm is None:
+                missing["candidate"].append(cat)
+            if bm is not None and cm is not None:
+                cat_deltas[cat] = {"baseline": bm, "candidate": cm, "delta": round(cm - bm, 4)}
+        for side, names in missing.items():
+            if names:
+                report.warnings.append(f"Skipped {', '.join(names)} in category deltas due to missing {side} means.")
         report.category_deltas = cat_deltas
 
     # Paired analysis

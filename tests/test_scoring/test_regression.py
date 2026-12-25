@@ -26,6 +26,7 @@ from nemo_evaluator.engine.comparison import (
     write_regression,
 )
 from nemo_evaluator.metrics.paired_tests import McNemarResult, mcnemar_test
+from nemo_evaluator.reports.regression import render_markdown, render_text
 
 
 def _write_bundle(path: Path, run_id: str, scores: dict, categories=None, name="test"):
@@ -118,6 +119,63 @@ class TestCompareRuns:
         report = compare_runs(b, c)
         assert "algebra" in report["category_deltas"]
         assert report["category_deltas"]["algebra"]["delta"] == 0.05
+
+    def test_compare_only_measured_categories(self, tmp_path):
+        shared = _record(0, 0.0, category="ja")
+        base = [shared, _record(1, 1.0, category="sw")]
+        cand = [shared, _record(2, 1.0, category="ja"), _record(3, 0.0, category="es")]
+        b, c = _make_paired_dirs(tmp_path, base, cand)
+        _write_bundle(b, "b", {}, categories={"ja": {"mean_reward": 0.0}, "sw": {"mean_reward": 1.0}})
+        _write_bundle(c, "c", {}, categories={"ja": {"mean_reward": 0.5}, "es": {"mean_reward": 0.0}})
+
+        report = compare_runs(b, c)
+        assert report["category_deltas"] == {"ja": {"baseline": 0.0, "candidate": 0.5, "delta": 0.5}}
+        assert compare_runs(c, b)["category_deltas"]["ja"]["delta"] == -0.5
+        for render in (render_text, render_markdown):
+            text = render(report)
+            assert "Skipped es in category deltas due to missing baseline means." in text
+            assert "Skipped sw in category deltas due to missing candidate means." in text
+            assert "All compared categories held (ja)." in text
+
+    @pytest.mark.parametrize("categories", [None, {}, {"en": None}, {"en": {}}, {"en": {"mean_reward": None}}])
+    def test_category_mean_unavailable(self, tmp_path, categories):
+        measured, missing = tmp_path / "measured.json", tmp_path / "missing.json"
+        _write_bundle(measured, "m", {}, categories={"en": {"mean_reward": 0.75}})
+        missing.write_text(json.dumps({"benchmark": {"categories": categories}}))
+
+        for b, c, side in [(measured, missing, "candidate"), (missing, measured, "baseline")]:
+            report = compare_runs(b, c)
+            assert "category_deltas" not in report
+            assert f"Skipped en in category deltas due to missing {side} means." in report["warnings"]
+
+    def test_disjoint_categories_and_samples(self, tmp_path):
+        b, c = _make_paired_dirs(tmp_path, [_record(0, 1.0, category="ja")], [_record(1, 0.0, category="sw")])
+        _write_bundle(b, "b", {}, categories={"ja": {"mean_reward": 1.0}})
+        _write_bundle(c, "c", {}, categories={"sw": {"mean_reward": 0.0}})
+
+        report = compare_runs(b, c)
+        assert report["flip_report"]["summary"]["n_paired"] == 0
+        assert "category_deltas" not in report
+        assert len(report["warnings"]) == 2
+
+    def test_no_categories(self, tmp_path):
+        b, c = _make_paired_dirs(tmp_path, [_record(0, 1.0)], [_record(0, 1.0)])
+        report = compare_runs(b, c)
+        assert "category_deltas" not in report
+        assert "warnings" not in report
+        assert "No regressions detected among paired problems." in render_markdown(report)
+
+    def test_render_category_drop_without_paired_flips(self, tmp_path):
+        shared = _record(0, 1.0, category="ja")
+        b, c = _make_paired_dirs(tmp_path, [shared], [shared, _record(1, 0.0, category="ja")])
+        _write_bundle(b, "b", {}, categories={"ja": {"mean_reward": 1.0, "n": 1}})
+        _write_bundle(c, "c", {}, categories={"ja": {"mean_reward": 0.5, "n": 2}})
+
+        report = compare_runs(b, c)
+        assert report["flip_report"]["summary"]["category_breakdown"] is None
+        assert report["category_deltas"]["ja"]["delta"] == -0.5
+        for render in (render_text, render_markdown):
+            assert "ja mean reward fell by 50.0 percentage points." in render(report)
 
     def test_report_version_present(self, tmp_path):
         b = tmp_path / "b.json"
