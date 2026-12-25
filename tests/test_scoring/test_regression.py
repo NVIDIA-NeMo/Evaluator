@@ -14,7 +14,9 @@
 # limitations under the License.
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from nemo_evaluator.engine.comparison import (
@@ -25,6 +27,7 @@ from nemo_evaluator.engine.comparison import (
     load_paired_records,
     write_regression,
 )
+from nemo_evaluator.metrics import paired_tests
 from nemo_evaluator.metrics.paired_tests import McNemarResult, mcnemar_test
 
 
@@ -440,6 +443,27 @@ class TestSignTest:
 
 
 class TestPermutationTest:
+    def test_batched_permutations_match_one_seeded_draw(self, monkeypatch):
+        deltas = np.array([0.25, -0.5, 0.0, 0.25, 0.0, 0.25, -0.5])
+        n_permutations = 101
+        seed = 17
+        signs = np.random.default_rng(seed).choice([-1, 1], size=(n_permutations, len(deltas)))
+        exceedances = ((signs * deltas).mean(axis=1) >= deltas.mean()).sum()
+        expected = (exceedances + 1) / (n_permutations + 1)
+
+        rng = Mock(wraps=np.random.default_rng(seed))
+        monkeypatch.setattr(np.random, "default_rng", lambda s: rng)
+        monkeypatch.setattr(paired_tests, "_MAX_PERMUTATION_CELLS", 30)
+        result = paired_tests.permutation_test(deltas.tolist(), n_permutations=n_permutations, seed=seed)
+        assert result.p_value == round(expected, 6)
+        assert result.n_permutations == n_permutations
+        assert all(np.prod(call.kwargs["size"]) <= 30 for call in rng.choice.call_args_list)
+        assert sum(call.kwargs["size"][0] for call in rng.choice.call_args_list) == n_permutations
+
+    def test_negative_permutation_count_is_invalid(self):
+        with pytest.raises(ValueError):
+            paired_tests.permutation_test([0.5], n_permutations=-1)
+
     def test_permutation_clear_regression(self):
         """Large positive mean diff should be significant."""
         from nemo_evaluator.metrics.paired_tests import permutation_test
