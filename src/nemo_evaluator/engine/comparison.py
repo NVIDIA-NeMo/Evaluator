@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -312,8 +313,7 @@ def compare_runs(
                 "Only aggregate score deltas are available."
             )
 
-    report.verdict, report.verdict_reasons = _compute_verdict(report, min_effect)
-
+    report.verdict, report.verdict_reasons = _compute_verdict(report, min_effect, alpha)
     return report.to_dict()
 
 
@@ -353,7 +353,7 @@ def compare_results(
         else:
             report.permutation_result = permutation_test(paired_deltas, alpha=alpha)
 
-    report.verdict, report.verdict_reasons = _compute_verdict(report, min_effect)
+    report.verdict, report.verdict_reasons = _compute_verdict(report, min_effect, alpha)
     return report.to_dict()
 
 
@@ -546,9 +546,33 @@ def _make_flip_entry(
     )
 
 
+def _sample_size_advice(n_discordant: int, n_paired: int, mde: float, min_effect: float, alpha: float) -> str:
+    """Tell the caller how many paired items would detect ``min_effect``.
+
+    Keeps the current discordance rate (``n_discordant / n_paired``) and inverts
+    the normal-approximation MDE for the sample size it needs.
+    """
+    rate = n_discordant / n_paired
+    if mde >= 1.0:
+        # Exact test cannot reach significance with this many discordant pairs.
+        min_discordant = math.ceil(math.log2(1 / alpha))
+        n_needed = math.ceil(min_discordant / rate)
+        return (
+            f"The exact test needs at least {min_discordant} discordant pairs before any outcome is "
+            f"significant at alpha={alpha:g}; at the current {rate * 100:.1f}% discordance rate that "
+            f"means ~{n_needed} paired items."
+        )
+    n_needed = math.ceil(rate * (POWER_80_FACTOR / min_effect) ** 2)
+    return (
+        f"Need ~{n_needed} paired items at the current {rate * 100:.1f}% discordance rate "
+        f"to detect a {min_effect * 100:.1f}% regression at 80% power."
+    )
+
+
 def _compute_verdict(
     report: RegressionReport,
     min_effect: float,
+    alpha: float = SIGNIFICANCE_THRESHOLD,
 ) -> tuple[str, list[str]]:
     """Compute PASS / WARN / BLOCK / INCONCLUSIVE verdict.
 
@@ -593,7 +617,7 @@ def _compute_verdict(
     if n_discordant == 0:
         return "PASS", ["no discordant pairs; baseline and candidate produced identical per-sample results"]
 
-    mde = mde_estimate(n_discordant)
+    mde = mde_estimate(n_discordant, s.n_paired)
     underpowered = mde > min_effect * 2
 
     reasons: list[str] = []
@@ -608,11 +632,10 @@ def _compute_verdict(
         return "WARN", reasons
 
     if underpowered and s.n_paired > 0:
-        n_needed = max(1, int((POWER_80_FACTOR / min_effect) ** 2))
         reasons.append(
-            f"Test underpowered: {n_discordant} discordant pairs can detect "
+            f"Test underpowered: {n_discordant} discordant pairs of {s.n_paired} paired items can detect "
             f"~{mde * 100:.1f}% regression at 80% power, but practical threshold is {min_effect * 100:.1f}%. "
-            f"Need ~{n_needed} discordant pairs to detect {min_effect * 100:.1f}%. "
+            f"{_sample_size_advice(n_discordant, s.n_paired, mde, min_effect, alpha)} "
             f"Increase sample size, add repeats, or use a higher-N proxy benchmark."
         )
         return "INCONCLUSIVE", reasons

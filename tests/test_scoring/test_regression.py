@@ -553,3 +553,82 @@ class TestWriteRegression:
         data = json.loads(path.read_text())
         assert "score_deltas" in data
         assert data["report_version"] == 1
+
+
+class TestMdeEstimate:
+    """#1206: the MDE is an effect over all paired items, the scale of min_effect."""
+
+    def test_issue_examples(self):
+        """Smallest (b - c) / n_paired detectable at 80% power, exact one-sided at alpha=0.05."""
+        from nemo_evaluator.metrics.paired_tests import mde_estimate
+
+        assert mde_estimate(100, 1000) == pytest.approx(0.0251, abs=5e-4)
+        assert mde_estimate(400, 1000) == pytest.approx(0.0497, abs=5e-4)
+        assert mde_estimate(300, 5000) == pytest.approx(0.0087, abs=5e-4)
+
+    def test_scales_with_paired_items(self):
+        """Same discordant count over 4x the paired items detects 4x smaller effect."""
+        from nemo_evaluator.metrics.paired_tests import mde_estimate
+
+        assert mde_estimate(100, 1000) == pytest.approx(4 * mde_estimate(100, 4000), rel=1e-9)
+
+    def test_too_few_discordant_pairs_is_undetectable(self):
+        """Fewer than 5 discordant pairs can never reach one-sided alpha=0.05."""
+        pytest.importorskip("scipy")
+        from nemo_evaluator.metrics.paired_tests import mde_estimate
+
+        assert mde_estimate(4, 1000) == 1.0
+        assert mde_estimate(5, 1000) < 1.0
+
+    def test_zero_or_missing(self):
+        from nemo_evaluator.metrics.paired_tests import mde_estimate
+
+        assert mde_estimate(0, 1000) == 1.0
+        assert mde_estimate(100, 0) == 1.0
+
+
+class TestPowerVerdict:
+    """#1206: power is judged on the paired-item scale, with one-sided factors."""
+
+    def test_well_powered_nonsignificant_comparison_is_pass(self, tmp_path):
+        """1000 paired items, 100 discordant, min_effect=2%: MDE ~2.5%, not 28%."""
+        pytest.importorskip("scipy")
+        base = [_record(i, 1.0) for i in range(55)] + [_record(i, 0.0) for i in range(55, 100)]
+        base += [_record(i, 1.0) for i in range(100, 550)] + [_record(i, 0.0) for i in range(550, 1000)]
+        cand = [_record(i, 0.0) for i in range(55)] + [_record(i, 1.0) for i in range(55, 100)] + base[100:]
+        b, c = _make_paired_dirs(tmp_path, base, cand)
+
+        report = compare_runs(b, c, min_effect=0.02)
+
+        s = report["flip_report"]["summary"]
+        assert (s["n_regressions"], s["n_improvements"], s["n_paired"]) == (55, 45, 1000)
+        assert report["mcnemar"]["significant"] is False
+        assert report["verdict"] == "PASS"
+        assert not any("underpowered" in r for r in report["verdict_reasons"])
+
+    def test_underpowered_verdict_and_report_use_paired_scale(self, tmp_path):
+        """1000 paired items, 20 discordant: MDE ~1.2% on the paired scale, not 62.6%."""
+        pytest.importorskip("scipy")
+        from nemo_evaluator.metrics.paired_tests import mde_estimate
+        from nemo_evaluator.reports.regression import render_markdown
+
+        base = [_record(i, 1.0) for i in range(11)] + [_record(i, 0.0) for i in range(11, 20)]
+        base += [_record(i, 1.0) for i in range(20, 520)] + [_record(i, 0.0) for i in range(520, 1000)]
+        cand = [_record(i, 0.0) for i in range(11)] + [_record(i, 1.0) for i in range(11, 20)] + base[20:]
+        b, c = _make_paired_dirs(tmp_path, base, cand)
+
+        report = compare_runs(b, c)  # default min_effect = 0.5%
+
+        s = report["flip_report"]["summary"]
+        assert (s["n_regressions"], s["n_improvements"], s["n_paired"]) == (11, 9, 1000)
+        assert report["verdict"] == "INCONCLUSIVE"
+        reason = report["verdict_reasons"][0]
+        expected_pct = f"~{mde_estimate(20, 1000) * 100:.1f}% regression"
+        assert f"Test underpowered: 20 discordant pairs of 1000 paired items can detect {expected_pct}" in reason
+        assert "62.6%" not in reason  # the old discordant-scale 2.8 / sqrt(20)
+        assert "paired items at the current 2.0% discordance rate" in reason
+
+        md = render_markdown(report)
+        assert "20 discordant pairs out of 1000 paired samples" in md
+        assert f"~{mde_estimate(20, 1000) * 100:.1f}%" in md
+        assert "62.6%" not in md

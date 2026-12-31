@@ -536,11 +536,21 @@ def render_markdown(report: dict[str, Any], **_) -> str:
                 "is below the configured threshold. Review the specific flips below before shipping."
             )
         elif verdict == "INCONCLUSIVE":
-            _w(
-                f"**Not enough data to rule out small regressions.** With only {mcnemar.get('n_discordant', 0)} "
-                f"discordant pairs, this evaluation cannot reliably detect regressions below "
-                f"~{mde_estimate(mcnemar.get('n_discordant', 0)) * 100:.1f}%. Consider adding more evaluation samples."
-            )
+            n_discordant = mcnemar.get("n_discordant") or (n_reg + n_imp)
+            mde = mde_estimate(n_discordant, n_paired)
+            if mde >= 1.0:
+                _w(
+                    f"**Not enough data to rule out small regressions.** With only {n_discordant} "
+                    f"discordant pair(s) out of {n_paired} paired samples, no outcome of the exact test "
+                    "is significant. Consider adding more evaluation samples."
+                )
+            else:
+                _w(
+                    f"**Not enough data to rule out small regressions.** With {n_discordant} "
+                    f"discordant pairs out of {n_paired} paired samples, this evaluation cannot reliably "
+                    f"detect regressions below ~{mde * 100:.1f}% at 80% power. "
+                    "Consider adding more evaluation samples."
+                )
         else:
             if n_reg > 0:
                 _w(

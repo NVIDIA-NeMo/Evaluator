@@ -204,19 +204,21 @@ write_regression(report, "comparison.json")
 
 ## Understanding Sample Size and Power
 
-A common mistake is running a small benchmark and treating the result as definitive.  The comparison's statistical power depends on the number of **discordant pairs** -- problems where the two models disagree.
+A common mistake is running a small benchmark and treating the result as definitive.  The comparison's statistical power depends on the number of **discordant pairs** -- problems where the two models disagree -- but the effect size it tests against `--max-drop` is measured over **all paired items**, `(b - c) / n_paired`.  With the exact one-sided McNemar test, the smallest net regression detectable at 80% power is roughly:
 
-Rule of thumb:
+    2.49 * sqrt(n_discordant) / n_paired
 
-| Discordant pairs | Minimum detectable effect (80% power) |
-|------------------|---------------------------------------|
-| 10 | ~28% |
-| 50 | ~12.5% |
-| 100 | ~8.8% |
-| 500 | ~3.9% |
-| 1000 | ~2.8% |
+For typical benchmark sizes (exact binomial, alpha = 0.05):
 
-If your benchmark has 164 items (HumanEval) and 90% concordance, you might have only ~16 discordant pairs.  That means you can reliably detect ~22% regression rates, not 1-2 point deltas.  `nel compare` reports the minimum detectable effect and will return INCONCLUSIVE when the test is underpowered.
+| Paired items | Discordant pairs | Smallest detectable regression (80% power) |
+|--------------|------------------|--------------------------------------------|
+| 164 | 16 | ~5.9% (about 10 problems) |
+| 500 | 50 | ~3.7% |
+| 1000 | 50 | ~1.9% |
+| 1000 | 100 | ~2.5% |
+| 5000 | 300 | ~0.9% |
+
+If your benchmark has 164 items (HumanEval) and 90% concordance, you might have only ~16 discordant pairs.  That means you can reliably detect a net regression of about 6% of the benchmark (roughly 10 more regressions than improvements), not 1-2 point deltas.  `nel compare` reports the minimum detectable effect and will return INCONCLUSIVE when the test is underpowered.
 
 ## When to Use `nel compare` vs `nel gate`
 
