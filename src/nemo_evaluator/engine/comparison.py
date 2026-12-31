@@ -605,7 +605,9 @@ def _compute_verdict(
         p_value = sr.p_value
         significant = sr.significant
         n_discordant = sr.n_positive + sr.n_negative
-        effect_size = (s.n_regressions - s.n_improvements) / s.n_paired if s.n_paired > 0 else None
+        # Same base as the sign test and its MDE: net directional change over all
+        # paired items, not the flips that crossed reward_threshold.
+        effect_size = (sr.n_positive - sr.n_negative) / s.n_paired if s.n_paired > 0 else None
     elif report.mcnemar:
         m = report.mcnemar
         p_value = m.p_value
@@ -623,10 +625,9 @@ def _compute_verdict(
 
     reasons: list[str] = []
 
-    if significant and effect_size is not None and abs(effect_size) > min_effect:
-        if s.n_regressions > s.n_improvements:
-            reasons.append(f"{test_label} p={p_value:.4f}, effect={effect_size:.4f} > {min_effect}")
-            return "BLOCK", reasons
+    if significant and effect_size is not None and effect_size > min_effect:
+        reasons.append(f"{test_label} p={p_value:.4f}, effect={effect_size:.4f} > {min_effect}")
+        return "BLOCK", reasons
 
     if significant:
         reasons.append(f"{test_label} p={p_value:.4f} (significant) but effect below practical threshold")

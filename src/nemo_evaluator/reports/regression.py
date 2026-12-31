@@ -26,11 +26,12 @@ Text-renderer opts
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from nemo_evaluator.metrics.paired_tests import mde_estimate
+from nemo_evaluator.metrics.paired_tests import _normal_power_factor, mde_estimate
 from nemo_evaluator.reports._formatting import bar, style, verdict_color
 
 _TEST_KEY_MAP = {"mcnemar": "mcnemar", "sign": "sign_test", "permutation": "permutation_test"}
@@ -537,21 +538,30 @@ def render_markdown(report: dict[str, Any], **_) -> str:
                 "is below the configured threshold. Review the specific flips below before shipping."
             )
         elif verdict == "INCONCLUSIVE":
-            n_discordant = mcnemar.get("n_discordant") or (n_reg + n_imp)
-            mde = mde_estimate(n_discordant, n_paired, alpha=alpha)
-            if mde >= 1.0:
+            if report.get("test_used") == "permutation":
+                # Same d_z estimate the permutation verdict uses: mean delta / sd.
+                mde_d = min(1.0, _normal_power_factor(alpha, 0.8) / math.sqrt(n_paired))
                 _w(
-                    f"**Not enough data to rule out small regressions.** With only {n_discordant} "
-                    f"discordant pair(s) out of {n_paired} paired samples, no outcome of the exact test "
-                    "is significant. Consider adding more evaluation samples."
+                    f"**Not enough data to rule out small regressions.** With {n_paired} paired samples, "
+                    f"the permutation test can detect effects of |d| >= ~{mde_d:.3f} at 80% power "
+                    f"(practical threshold {threshold}). Consider adding more evaluation samples."
                 )
             else:
-                _w(
-                    f"**Not enough data to rule out small regressions.** With {n_discordant} "
-                    f"discordant pairs out of {n_paired} paired samples, this evaluation cannot reliably "
-                    f"detect regressions below ~{mde * 100:.1f}% at 80% power. "
-                    "Consider adding more evaluation samples."
-                )
+                n_discordant = mcnemar.get("n_discordant") or (n_reg + n_imp)
+                mde = mde_estimate(n_discordant, n_paired, alpha=alpha)
+                if mde >= 1.0:
+                    _w(
+                        f"**Not enough data to rule out small regressions.** With only {n_discordant} "
+                        f"discordant pair(s) out of {n_paired} paired samples, no outcome of the exact test "
+                        "is significant. Consider adding more evaluation samples."
+                    )
+                else:
+                    _w(
+                        f"**Not enough data to rule out small regressions.** With {n_discordant} "
+                        f"discordant pairs out of {n_paired} paired samples, this evaluation cannot reliably "
+                        f"detect regressions below ~{mde * 100:.1f}% at 80% power. "
+                        "Consider adding more evaluation samples."
+                    )
         else:
             if n_reg > 0:
                 _w(

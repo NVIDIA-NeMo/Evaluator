@@ -584,6 +584,25 @@ class TestMdeEstimate:
         assert mde_estimate(0, 1000) == 1.0
         assert mde_estimate(100, 0) == 1.0
 
+    def test_no_scipy_fallback(self, monkeypatch):
+        """Without scipy the normal approximation honours alpha/power and keeps the 1.0 sentinel."""
+        import builtins
+
+        real_import = builtins.__import__
+
+        def no_scipy(name, *args, **kwargs):
+            if name == "scipy" or name.startswith("scipy."):
+                raise ImportError("no scipy")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", no_scipy)
+
+        assert mde_estimate(4, 1000) == 1.0
+        default = mde_estimate(100, 1000)
+        assert default == pytest.approx(2.49 * 10 / 1000, abs=1e-9)
+        assert mde_estimate(100, 1000, alpha=0.01) > default
+        assert mde_estimate(100, 1000, power=0.95) > default
+
 
 class TestPowerVerdict:
     """#1206: power is judged on the paired-item scale, with one-sided factors."""
@@ -669,6 +688,22 @@ class TestPowerVerdict:
         reason = report["verdict_reasons"][0]
         assert "|d| >= ~0.249" in reason  # 2.49 / sqrt(100)
         assert "discordant pairs" not in reason
+
+        md = render_markdown(report)
+        assert "|d| >= ~0.249" in md
+        assert "cannot reliably detect regressions" not in md
+
+    def test_sign_test_effect_matches_its_power_basis(self):
+        """Sign test effect is the net sign rate over paired items, not threshold flips."""
+        base = {(i, 0): {"reward": 0.8} for i in range(100)}
+        cand = {(i, 0): {"reward": 0.79} for i in range(100)}
+        report = compare_results(base, cand, reward_threshold=0.5, test="sign")
+
+        assert report["test_used"] == "sign"
+        assert report["sign_test"]["n_positive"] == 100
+        assert report["sign_test"]["n_negative"] == 0
+        assert report["flip_report"]["summary"]["n_regressions"] == 0  # no threshold flips
+        assert report["verdict"] == "BLOCK"
 
     def test_report_uses_configured_alpha(self, tmp_path):
         """The report stores alpha and the markdown note is computed with it."""

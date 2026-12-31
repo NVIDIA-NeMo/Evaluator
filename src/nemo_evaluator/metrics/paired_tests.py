@@ -263,12 +263,17 @@ def _mde_exact_binomial(n_discordant: int, n_paired: int, alpha: float, power: f
     from scipy.stats import binom
 
     # Fewest regressions among the discordant pairs that reject H0 at alpha.
-    crit = next(
-        (k for k in range(1, n_discordant + 1) if _rejects(binom.sf(k - 1, n_discordant, 0.5), alpha)),
-        None,
-    )
-    if crit is None:
+    # P(X >= k) is decreasing in k, so binary search for the first rejecting k.
+    lo, hi = 1, n_discordant
+    if not _rejects(binom.sf(hi - 1, n_discordant, 0.5), alpha):
         return None
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if _rejects(binom.sf(mid - 1, n_discordant, 0.5), alpha):
+            hi = mid
+        else:
+            lo = mid + 1
+    crit = lo
 
     # Regression rate q among discordant pairs that reaches ``power``.
     # Power is increasing in q, so bisect.
