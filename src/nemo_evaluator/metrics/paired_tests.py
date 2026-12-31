@@ -41,9 +41,19 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 SIGNIFICANCE_THRESHOLD = 0.05
-# z_{1-alpha} + z_{power} for alpha=0.05 one-sided, 80% power: 1.645 + 0.842.
-# Used only for the normal-approximation fallback when scipy is not installed.
-POWER_80_FACTOR = 2.49
+
+
+def _normal_power_factor(alpha: float, power: float) -> float:
+    """z_{1-alpha} + z_{power} for a one-sided normal test (standard library only)."""
+    from statistics import NormalDist
+
+    nd = NormalDist()
+    return round(nd.inv_cdf(1.0 - alpha) + nd.inv_cdf(power), 2)
+
+
+# 1.645 + 0.842, the factor for the default alpha=0.05 and 80% power. Used by the
+# normal-approximation fallback and the sample-size hints.
+POWER_80_FACTOR = _normal_power_factor(SIGNIFICANCE_THRESHOLD, 0.8)
 
 
 @dataclass
@@ -238,6 +248,11 @@ def detect_test(
     return "mcnemar"
 
 
+def _rejects(p_value: float, alpha: float) -> bool:
+    """Rejection rule used by ``mcnemar_test``: p rounded to 6 places, strictly below alpha."""
+    return round(float(p_value), 6) < alpha
+
+
 def _mde_exact_binomial(n_discordant: int, n_paired: int, alpha: float, power: float) -> float | None:
     """Exact-binomial MDE on the paired-item scale.
 
@@ -248,7 +263,10 @@ def _mde_exact_binomial(n_discordant: int, n_paired: int, alpha: float, power: f
     from scipy.stats import binom
 
     # Fewest regressions among the discordant pairs that reject H0 at alpha.
-    crit = next((k for k in range(1, n_discordant + 1) if binom.sf(k - 1, n_discordant, 0.5) <= alpha), None)
+    crit = next(
+        (k for k in range(1, n_discordant + 1) if _rejects(binom.sf(k - 1, n_discordant, 0.5), alpha)),
+        None,
+    )
     if crit is None:
         return None
 
@@ -280,8 +298,9 @@ def mde_estimate(
         POWER_80_FACTOR * sqrt(n_discordant) / n_paired
 
     With scipy installed the value is computed from the one-sided exact binomial
-    test the comparison actually runs. Without scipy the normal approximation
-    above is returned.
+    test the comparison actually runs (same rejection rule as ``mcnemar_test``).
+    Without scipy the normal approximation above is returned, with the factor
+    computed from the requested ``alpha`` and ``power``.
 
     Returns ``1.0`` (a 100% net regression) when nothing is detectable:
     ``n_discordant == 0``, ``n_paired == 0``, or fewer discordant pairs than the
@@ -289,8 +308,12 @@ def mde_estimate(
     """
     if n_discordant <= 0 or n_paired <= 0:
         return 1.0
+    # Even every discordant pair regressing must not be enough to reject H0.
+    if not _rejects(0.5**n_discordant, alpha):
+        return 1.0
     try:
         exact = _mde_exact_binomial(n_discordant, n_paired, alpha, power)
     except ImportError:
-        return min(1.0, POWER_80_FACTOR * math.sqrt(n_discordant) / n_paired)
+        factor = _normal_power_factor(alpha, power)
+        return min(1.0, factor * math.sqrt(n_discordant) / n_paired)
     return 1.0 if exact is None else exact

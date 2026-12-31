@@ -25,7 +25,8 @@ from nemo_evaluator.engine.comparison import (
     load_paired_records,
     write_regression,
 )
-from nemo_evaluator.metrics.paired_tests import McNemarResult, mcnemar_test
+from nemo_evaluator.metrics.paired_tests import McNemarResult, mcnemar_test, mde_estimate
+from nemo_evaluator.reports.regression import render_markdown
 
 
 def _write_bundle(path: Path, run_id: str, scores: dict, categories=None, name="test"):
@@ -560,29 +561,26 @@ class TestMdeEstimate:
 
     def test_issue_examples(self):
         """Smallest (b - c) / n_paired detectable at 80% power, exact one-sided at alpha=0.05."""
-        from nemo_evaluator.metrics.paired_tests import mde_estimate
-
         assert mde_estimate(100, 1000) == pytest.approx(0.0251, abs=5e-4)
         assert mde_estimate(400, 1000) == pytest.approx(0.0497, abs=5e-4)
         assert mde_estimate(300, 5000) == pytest.approx(0.0087, abs=5e-4)
 
     def test_scales_with_paired_items(self):
         """Same discordant count over 4x the paired items detects 4x smaller effect."""
-        from nemo_evaluator.metrics.paired_tests import mde_estimate
-
         assert mde_estimate(100, 1000) == pytest.approx(4 * mde_estimate(100, 4000), rel=1e-9)
 
     def test_too_few_discordant_pairs_is_undetectable(self):
         """Fewer than 5 discordant pairs can never reach one-sided alpha=0.05."""
         pytest.importorskip("scipy")
-        from nemo_evaluator.metrics.paired_tests import mde_estimate
-
         assert mde_estimate(4, 1000) == 1.0
         assert mde_estimate(5, 1000) < 1.0
 
-    def test_zero_or_missing(self):
-        from nemo_evaluator.metrics.paired_tests import mde_estimate
+    def test_strict_rejection_boundary(self):
+        """p must be strictly below alpha, as in mcnemar_test: 5 of 5 gives p=0.03125."""
+        assert mde_estimate(5, 1000, alpha=0.03125) == 1.0
+        assert mde_estimate(6, 1000, alpha=0.03125) < 1.0
 
+    def test_zero_or_missing(self):
         assert mde_estimate(0, 1000) == 1.0
         assert mde_estimate(100, 0) == 1.0
 
@@ -609,9 +607,6 @@ class TestPowerVerdict:
     def test_underpowered_verdict_and_report_use_paired_scale(self, tmp_path):
         """1000 paired items, 20 discordant: MDE ~1.2% on the paired scale, not 62.6%."""
         pytest.importorskip("scipy")
-        from nemo_evaluator.metrics.paired_tests import mde_estimate
-        from nemo_evaluator.reports.regression import render_markdown
-
         base = [_record(i, 1.0) for i in range(11)] + [_record(i, 0.0) for i in range(11, 20)]
         base += [_record(i, 1.0) for i in range(20, 520)] + [_record(i, 0.0) for i in range(520, 1000)]
         cand = [_record(i, 0.0) for i in range(11)] + [_record(i, 1.0) for i in range(11, 20)] + base[20:]
@@ -632,3 +627,61 @@ class TestPowerVerdict:
         assert "20 discordant pairs out of 1000 paired samples" in md
         assert f"~{mde_estimate(20, 1000) * 100:.1f}%" in md
         assert "62.6%" not in md
+
+    def test_stricter_alpha_keeps_undetectable_verdict_inconclusive(self, tmp_path):
+        """3 regressions, 2 improvements at alpha=0.01: nothing can be significant."""
+        pytest.importorskip("scipy")
+        base = [_record(i, 1.0) for i in range(3)] + [_record(i, 0.0) for i in range(3, 5)]
+        base += [_record(i, 1.0) for i in range(5, 55)] + [_record(i, 0.0) for i in range(55, 1000)]
+        cand = [_record(i, 0.0) for i in range(3)] + [_record(i, 1.0) for i in range(3, 5)] + base[5:]
+        b, c = _make_paired_dirs(tmp_path, base, cand)
+
+        report = compare_runs(b, c, alpha=0.01)
+
+        assert report["verdict"] == "INCONCLUSIVE"
+        reason = report["verdict_reasons"][0]
+        assert "no outcome of the exact test is significant at alpha=0.01" in reason
+        assert "needs at least 7 discordant pairs" in reason
+
+    def test_undetectable_advice_uses_strict_boundary(self, tmp_path):
+        """At alpha=0.0625, 4 of 4 regressions give p=0.0625, so the advice asks for 5."""
+        pytest.importorskip("scipy")
+        base = [_record(i, 1.0) for i in range(2)] + [_record(i, 0.0) for i in range(2, 4)]
+        base += [_record(i, 1.0) for i in range(4, 504)] + [_record(i, 0.0) for i in range(504, 1000)]
+        cand = [_record(i, 0.0) for i in range(2)] + [_record(i, 1.0) for i in range(2, 4)] + base[4:]
+        b, c = _make_paired_dirs(tmp_path, base, cand)
+
+        report = compare_runs(b, c, alpha=0.0625)
+
+        assert report["verdict"] == "INCONCLUSIVE"
+        reason = report["verdict_reasons"][0]
+        assert "no outcome of the exact test is significant at alpha=0.0625" in reason
+        assert "needs at least 5 discordant pairs" in reason
+
+    def test_permutation_verdict_uses_d_scale_power(self):
+        """Permutation effect_size is Cohen's d_z, so the paired-item MDE does not apply."""
+        base = {(i, 0): {"reward": 0.6 if i < 55 else 0.4} for i in range(100)}
+        cand = {(i, 0): {"reward": 0.4 if i < 55 else 0.6} for i in range(100)}
+        report = compare_results(base, cand, reward_threshold=0.5)
+
+        assert report["test_used"] == "permutation"
+        assert report["verdict"] == "INCONCLUSIVE"
+        reason = report["verdict_reasons"][0]
+        assert "|d| >= ~0.249" in reason  # 2.49 / sqrt(100)
+        assert "discordant pairs" not in reason
+
+    def test_report_uses_configured_alpha(self, tmp_path):
+        """The report stores alpha and the markdown note is computed with it."""
+        pytest.importorskip("scipy")
+        base = [_record(i, 1.0) for i in range(3)] + [_record(i, 0.0) for i in range(3, 4)]
+        base += [_record(i, 1.0) for i in range(4, 54)] + [_record(i, 0.0) for i in range(54, 100)]
+        cand = [_record(i, 0.0) for i in range(3)] + [_record(i, 1.0) for i in range(3, 4)] + base[4:]
+        b, c = _make_paired_dirs(tmp_path, base, cand)
+
+        report = compare_runs(b, c, alpha=0.1)
+
+        assert report["alpha"] == 0.1
+        assert report["verdict"] == "INCONCLUSIVE"
+        md = render_markdown(report)
+        assert "(α=0.1)" in md
+        assert f"~{mde_estimate(4, 100, alpha=0.1) * 100:.1f}%" in md

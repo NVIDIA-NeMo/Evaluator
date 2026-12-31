@@ -485,6 +485,7 @@ def render_markdown(report: dict[str, Any], **_) -> str:
     scores = report.get("score_deltas", {})
     s = flip.get("summary", {}) if flip else {}
     threshold = report.get("threshold", 0.05)
+    alpha = report.get("alpha", 0.05)
 
     _w(f"# Regression Report: {verdict}")
     _w("")
@@ -537,7 +538,7 @@ def render_markdown(report: dict[str, Any], **_) -> str:
             )
         elif verdict == "INCONCLUSIVE":
             n_discordant = mcnemar.get("n_discordant") or (n_reg + n_imp)
-            mde = mde_estimate(n_discordant, n_paired)
+            mde = mde_estimate(n_discordant, n_paired, alpha=alpha)
             if mde >= 1.0:
                 _w(
                     f"**Not enough data to rule out small regressions.** With only {n_discordant} "
@@ -607,7 +608,7 @@ def render_markdown(report: dict[str, Any], **_) -> str:
         _w(f"| **Discordant pairs** | {mcnemar.get('n_discordant', 0)} |")
         p = mcnemar.get("p_value")
         _w(f"| **p-value** | {p:.6f} |" if p is not None else "| **p-value** | n/a (scipy not installed) |")
-        _w(f"| **Significant** | {'Yes' if mcnemar.get('significant') else 'No'} (α=0.05) |")
+        _w(f"| **Significant** | {'Yes' if mcnemar.get('significant') else 'No'} (α={alpha:g}) |")
         _w(f"| **Method** | {mcnemar.get('method', 'n/a')} |")
         es = mcnemar.get("effect_size")
         if es is not None:

@@ -35,11 +35,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 from nemo_evaluator.metrics.paired_tests import (
-    POWER_80_FACTOR,
     SIGNIFICANCE_THRESHOLD,
     McNemarResult,
     PermutationResult,
     SignTestResult,
+    _normal_power_factor,
     detect_test,
     mcnemar_test,
     mde_estimate,
@@ -113,6 +113,7 @@ class RegressionReport:
     verdict_reasons: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     threshold: float = _MIN_EFFECT_SIZE  # user's --max-drop value
+    alpha: float = SIGNIFICANCE_THRESHOLD  # significance level used by the test
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -124,6 +125,7 @@ class RegressionReport:
             "verdict": self.verdict,
             "verdict_reasons": self.verdict_reasons,
             "threshold": self.threshold,
+            "alpha": self.alpha,
         }
         if self.warnings:
             d["warnings"] = self.warnings
@@ -183,6 +185,7 @@ def compare_runs(
         baseline={"run_id": base.get("run_id", "unknown"), "config": base.get("config", {})},
         candidate={"run_id": cand.get("run_id", "unknown"), "config": cand.get("config", {})},
         threshold=min_effect,
+        alpha=alpha,
     )
 
     # Benchmark name validation
@@ -334,7 +337,7 @@ def compare_results(
     base_agg = aggregate_repeats(baseline_records)
     cand_agg = aggregate_repeats(candidate_records)
 
-    report = RegressionReport()
+    report = RegressionReport(alpha=alpha)
     selected_test = test if test != "auto" else detect_test(base_agg, cand_agg)
     report.test_used = selected_test
 
@@ -555,14 +558,15 @@ def _sample_size_advice(n_discordant: int, n_paired: int, mde: float, min_effect
     rate = n_discordant / n_paired
     if mde >= 1.0:
         # Exact test cannot reach significance with this many discordant pairs.
-        min_discordant = math.ceil(math.log2(1 / alpha))
+        # 2**-k must be strictly below alpha, the rule mcnemar_test applies.
+        min_discordant = math.floor(math.log2(1 / alpha)) + 1
         n_needed = math.ceil(min_discordant / rate)
         return (
             f"The exact test needs at least {min_discordant} discordant pairs before any outcome is "
             f"significant at alpha={alpha:g}; at the current {rate * 100:.1f}% discordance rate that "
             f"means ~{n_needed} paired items."
         )
-    n_needed = math.ceil(rate * (POWER_80_FACTOR / min_effect) ** 2)
+    n_needed = math.ceil(rate * (_normal_power_factor(alpha, 0.8) / min_effect) ** 2)
     return (
         f"Need ~{n_needed} paired items at the current {rate * 100:.1f}% discordance rate "
         f"to detect a {min_effect * 100:.1f}% regression at 80% power."
@@ -617,9 +621,6 @@ def _compute_verdict(
     if n_discordant == 0:
         return "PASS", ["no discordant pairs; baseline and candidate produced identical per-sample results"]
 
-    mde = mde_estimate(n_discordant, s.n_paired)
-    underpowered = mde > min_effect * 2
-
     reasons: list[str] = []
 
     if significant and effect_size is not None and abs(effect_size) > min_effect:
@@ -631,14 +632,39 @@ def _compute_verdict(
         reasons.append(f"{test_label} p={p_value:.4f} (significant) but effect below practical threshold")
         return "WARN", reasons
 
-    if underpowered and s.n_paired > 0:
-        reasons.append(
-            f"Test underpowered: {n_discordant} discordant pairs of {s.n_paired} paired items can detect "
-            f"~{mde * 100:.1f}% regression at 80% power, but practical threshold is {min_effect * 100:.1f}%. "
-            f"{_sample_size_advice(n_discordant, s.n_paired, mde, min_effect, alpha)} "
-            f"Increase sample size, add repeats, or use a higher-N proxy benchmark."
-        )
-        return "INCONCLUSIVE", reasons
+    # Power check. McNemar and the sign test look at the net flip rate over all
+    # paired items, so the detectable effect is mde_estimate(). The permutation
+    # test's effect_size is Cohen's d_z (mean delta / sd), so its detectable
+    # effect is on the d scale instead.
+    if s.n_paired > 0 and report.test_used == "permutation":
+        mde_d = min(1.0, _normal_power_factor(alpha, 0.8) / math.sqrt(s.n_paired))
+        if mde_d > min_effect * 2:
+            n_needed = math.ceil((_normal_power_factor(alpha, 0.8) / min_effect) ** 2)
+            reasons.append(
+                f"Test underpowered: {s.n_paired} paired items can detect only |d| >= ~{mde_d:.3f} at 80% power, "
+                f"but the practical threshold is {min_effect}. "
+                f"Need ~{n_needed} paired items to detect {min_effect} at 80% power. "
+                "Increase sample size, add repeats, or use a higher-N proxy benchmark."
+            )
+            return "INCONCLUSIVE", reasons
+    elif s.n_paired > 0:
+        mde = mde_estimate(n_discordant, s.n_paired, alpha=alpha)
+        if mde > min_effect * 2:
+            if mde >= 1.0:
+                head = (
+                    f"Test underpowered: only {n_discordant} discordant pairs of {s.n_paired} paired items; "
+                    f"no outcome of the exact test is significant at alpha={alpha:g}. "
+                )
+            else:
+                head = (
+                    f"Test underpowered: {n_discordant} discordant pairs of {s.n_paired} paired items can detect "
+                    f"~{mde * 100:.1f}% regression at 80% power, but practical threshold is {min_effect * 100:.1f}%. "
+                )
+            reasons.append(
+                head + f"{_sample_size_advice(n_discordant, s.n_paired, mde, min_effect, alpha)} "
+                "Increase sample size, add repeats, or use a higher-N proxy benchmark."
+            )
+            return "INCONCLUSIVE", reasons
 
     reasons.append(f"{test_label} p={p_value:.4f} (not significant)")
     return "PASS", reasons
