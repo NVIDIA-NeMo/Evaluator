@@ -481,6 +481,7 @@ def render_markdown(report: dict[str, Any], **_) -> str:
     reasons = report.get("verdict_reasons", [])
     warnings = report.get("warnings", [])
     mcnemar = report.get("mcnemar", {})
+    sign_test = report.get("sign_test", {})
     flip = report.get("flip_report", {})
     cats = report.get("category_deltas", {})
     scores = report.get("score_deltas", {})
@@ -547,7 +548,10 @@ def render_markdown(report: dict[str, Any], **_) -> str:
                     f"(practical threshold {threshold}). Consider adding more evaluation samples."
                 )
             else:
-                n_discordant = mcnemar.get("n_discordant") or (n_reg + n_imp)
+                if report.get("test_used") == "sign" and sign_test:
+                    n_discordant = sign_test.get("n_positive", 0) + sign_test.get("n_negative", 0)
+                else:
+                    n_discordant = mcnemar.get("n_discordant") or (n_reg + n_imp)
                 mde = mde_estimate(n_discordant, n_paired, alpha=alpha)
                 if mde >= 1.0:
                     _w(

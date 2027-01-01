@@ -337,7 +337,7 @@ def compare_results(
     base_agg = aggregate_repeats(baseline_records)
     cand_agg = aggregate_repeats(candidate_records)
 
-    report = RegressionReport(alpha=alpha)
+    report = RegressionReport(alpha=alpha, threshold=min_effect)
     selected_test = test if test != "auto" else detect_test(base_agg, cand_agg)
     report.test_used = selected_test
 

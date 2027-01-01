@@ -693,6 +693,31 @@ class TestPowerVerdict:
         assert "|d| >= ~0.249" in md
         assert "cannot reliably detect regressions" not in md
 
+    def test_compare_results_keeps_threshold_for_reports(self):
+        """compare_results stores min_effect as the report threshold and the report shows it."""
+        base = {(i, 0): {"reward": 0.6 if i < 55 else 0.4} for i in range(100)}
+        cand = {(i, 0): {"reward": 0.4 if i < 55 else 0.6} for i in range(100)}
+        report = compare_results(base, cand, reward_threshold=0.5, min_effect=0.1)
+
+        assert report["threshold"] == 0.1
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "(practical threshold 0.1)" in render_markdown(report)
+
+    def test_sign_report_uses_sign_counts_for_power_note(self):
+        """The sign report power note counts non-tied pairs, not threshold flips."""
+        base = {(i, 0): {"reward": 0.8} for i in range(100)}
+        cand = {(i, 0): {"reward": 0.79 if i < 55 else 0.81} for i in range(100)}
+        report = compare_results(base, cand, reward_threshold=0.5, test="sign")
+
+        assert report["verdict"] == "INCONCLUSIVE"
+        s = report["flip_report"]["summary"]
+        assert (s["n_regressions"], s["n_improvements"]) == (0, 0)
+
+        md = render_markdown(report)
+        assert "100 discordant pairs out of 100 paired samples" in md
+        assert f"~{mde_estimate(100, 100) * 100:.1f}% at 80% power" in md
+        assert "no outcome of the exact test is significant" not in md
+
     def test_sign_test_effect_matches_its_power_basis(self):
         """Sign test effect is the net sign rate over paired items, not threshold flips."""
         base = {(i, 0): {"reward": 0.8} for i in range(100)}
