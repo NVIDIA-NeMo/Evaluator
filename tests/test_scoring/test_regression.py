@@ -26,7 +26,7 @@ from nemo_evaluator.engine.comparison import (
     write_regression,
 )
 from nemo_evaluator.metrics.paired_tests import McNemarResult, mcnemar_test, mde_estimate
-from nemo_evaluator.reports.regression import render_markdown
+from nemo_evaluator.reports.regression import render_markdown, render_text
 
 
 def _write_bundle(path: Path, run_id: str, scores: dict, categories=None, name="test"):
@@ -717,6 +717,25 @@ class TestPowerVerdict:
         assert "100 discordant pairs out of 100 paired samples" in md
         assert f"~{mde_estimate(100, 100) * 100:.1f}% at 80% power" in md
         assert "no outcome of the exact test is significant" not in md
+
+    def test_sign_block_report_has_no_flip_contradiction(self):
+        """Continuous rewards that fall without crossing reward_threshold still read as a regression."""
+        base = {(i, 0): {"reward": 0.9} for i in range(100)}
+        cand = {(i, 0): {"reward": 0.8} for i in range(100)}
+        report = compare_results(base, cand, test="sign")  # default reward_threshold=0.0
+
+        assert report["verdict"] == "BLOCK"
+        s = report["flip_report"]["summary"]
+        assert (s["n_regressions"], s["n_improvements"], s["n_stable_correct"]) == (0, 0, 100)
+
+        md = render_markdown(report)
+        assert "0 regressions" not in md
+        assert "0 problems that the baseline solved correctly" not in md
+        assert "No regressions detected" not in md
+        assert "100 paired items scored lower than the baseline" in md
+
+        text = render_text(report)
+        assert "BLOCK — 100 regressions, 0 improvements" in text
 
     def test_sign_test_effect_matches_its_power_basis(self):
         """Sign test effect is the net sign rate over paired items, not threshold flips."""
