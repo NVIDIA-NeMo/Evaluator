@@ -167,7 +167,8 @@ def clustered_ci(
         SE_clustered = sqrt( G / ((G-1) * N^2) * sum_g(e_g^2) )
 
     where G = number of clusters, N = total observations, and
-    e_g = sum of residuals (score_i - mean) within cluster g.
+    e_g = sum of residuals (score_i - mean) within cluster g. The CI uses the
+    t distribution with G - 1 degrees of freedom (CR1).
 
     Parameters
     ----------
@@ -213,11 +214,13 @@ def clustered_ci(
 
     from scipy import stats
 
-    z = stats.norm.ppf(1 - (1 - confidence) / 2)
+    # CR1 convention: t with G - 1 degrees of freedom. With few clusters the
+    # normal quantile is far too narrow (3 clusters: 4.30 vs 1.96 at 95%).
+    crit = float(stats.t.ppf(1 - (1 - confidence) / 2, df=g - 1))
     return ConfidenceInterval(
         mean=mean,
-        ci_lower=mean - z * se,
-        ci_upper=mean + z * se,
+        ci_lower=mean - crit * se,
+        ci_upper=mean + crit * se,
         confidence=confidence,
         method="clustered",
         se=se,

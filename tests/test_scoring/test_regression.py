@@ -25,7 +25,8 @@ from nemo_evaluator.engine.comparison import (
     load_paired_records,
     write_regression,
 )
-from nemo_evaluator.metrics.paired_tests import McNemarResult, mcnemar_test
+from nemo_evaluator.metrics.paired_tests import McNemarResult, mcnemar_test, mde_estimate
+from nemo_evaluator.reports.regression import render_markdown, render_text
 
 
 def _write_bundle(path: Path, run_id: str, scores: dict, categories=None, name="test"):
@@ -553,3 +554,213 @@ class TestWriteRegression:
         data = json.loads(path.read_text())
         assert "score_deltas" in data
         assert data["report_version"] == 1
+
+
+class TestMdeEstimate:
+    """#1206: the MDE is an effect over all paired items, the scale of min_effect."""
+
+    def test_issue_examples(self):
+        """Smallest (b - c) / n_paired detectable at 80% power, exact one-sided at alpha=0.05."""
+        assert mde_estimate(100, 1000) == pytest.approx(0.0251, abs=5e-4)
+        assert mde_estimate(400, 1000) == pytest.approx(0.0497, abs=5e-4)
+        assert mde_estimate(300, 5000) == pytest.approx(0.0087, abs=5e-4)
+
+    def test_scales_with_paired_items(self):
+        """Same discordant count over 4x the paired items detects 4x smaller effect."""
+        assert mde_estimate(100, 1000) == pytest.approx(4 * mde_estimate(100, 4000), rel=1e-9)
+
+    def test_too_few_discordant_pairs_is_undetectable(self):
+        """Fewer than 5 discordant pairs can never reach one-sided alpha=0.05."""
+        pytest.importorskip("scipy")
+        assert mde_estimate(4, 1000) == 1.0
+        assert mde_estimate(5, 1000) < 1.0
+
+    def test_strict_rejection_boundary(self):
+        """p must be strictly below alpha, as in mcnemar_test: 5 of 5 gives p=0.03125."""
+        assert mde_estimate(5, 1000, alpha=0.03125) == 1.0
+        assert mde_estimate(6, 1000, alpha=0.03125) < 1.0
+
+    def test_zero_or_missing(self):
+        assert mde_estimate(0, 1000) == 1.0
+        assert mde_estimate(100, 0) == 1.0
+
+    def test_no_scipy_fallback(self, monkeypatch):
+        """Without scipy the normal approximation honours alpha/power and keeps the 1.0 sentinel."""
+        import builtins
+
+        real_import = builtins.__import__
+
+        def no_scipy(name, *args, **kwargs):
+            if name == "scipy" or name.startswith("scipy."):
+                raise ImportError("no scipy")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", no_scipy)
+
+        assert mde_estimate(4, 1000) == 1.0
+        default = mde_estimate(100, 1000)
+        assert default == pytest.approx(2.49 * 10 / 1000, abs=1e-9)
+        assert mde_estimate(100, 1000, alpha=0.01) > default
+        assert mde_estimate(100, 1000, power=0.95) > default
+
+
+class TestPowerVerdict:
+    """#1206: power is judged on the paired-item scale, with one-sided factors."""
+
+    def test_well_powered_nonsignificant_comparison_is_pass(self, tmp_path):
+        """1000 paired items, 100 discordant, min_effect=2%: MDE ~2.5%, not 28%."""
+        pytest.importorskip("scipy")
+        base = [_record(i, 1.0) for i in range(55)] + [_record(i, 0.0) for i in range(55, 100)]
+        base += [_record(i, 1.0) for i in range(100, 550)] + [_record(i, 0.0) for i in range(550, 1000)]
+        cand = [_record(i, 0.0) for i in range(55)] + [_record(i, 1.0) for i in range(55, 100)] + base[100:]
+        b, c = _make_paired_dirs(tmp_path, base, cand)
+
+        report = compare_runs(b, c, min_effect=0.02)
+
+        s = report["flip_report"]["summary"]
+        assert (s["n_regressions"], s["n_improvements"], s["n_paired"]) == (55, 45, 1000)
+        assert report["mcnemar"]["significant"] is False
+        assert report["verdict"] == "PASS"
+        assert not any("underpowered" in r for r in report["verdict_reasons"])
+
+    def test_underpowered_verdict_and_report_use_paired_scale(self, tmp_path):
+        """1000 paired items, 20 discordant: MDE ~1.2% on the paired scale, not 62.6%."""
+        pytest.importorskip("scipy")
+        base = [_record(i, 1.0) for i in range(11)] + [_record(i, 0.0) for i in range(11, 20)]
+        base += [_record(i, 1.0) for i in range(20, 520)] + [_record(i, 0.0) for i in range(520, 1000)]
+        cand = [_record(i, 0.0) for i in range(11)] + [_record(i, 1.0) for i in range(11, 20)] + base[20:]
+        b, c = _make_paired_dirs(tmp_path, base, cand)
+
+        report = compare_runs(b, c)  # default min_effect = 0.5%
+
+        s = report["flip_report"]["summary"]
+        assert (s["n_regressions"], s["n_improvements"], s["n_paired"]) == (11, 9, 1000)
+        assert report["verdict"] == "INCONCLUSIVE"
+        reason = report["verdict_reasons"][0]
+        expected_pct = f"~{mde_estimate(20, 1000) * 100:.1f}% regression"
+        assert f"Test underpowered: 20 discordant pairs of 1000 paired items can detect {expected_pct}" in reason
+        assert "62.6%" not in reason  # the old discordant-scale 2.8 / sqrt(20)
+        assert "paired items at the current 2.0% discordance rate" in reason
+
+        md = render_markdown(report)
+        assert "20 discordant pairs out of 1000 paired samples" in md
+        assert f"~{mde_estimate(20, 1000) * 100:.1f}%" in md
+        assert "62.6%" not in md
+
+    def test_stricter_alpha_keeps_undetectable_verdict_inconclusive(self, tmp_path):
+        """3 regressions, 2 improvements at alpha=0.01: nothing can be significant."""
+        pytest.importorskip("scipy")
+        base = [_record(i, 1.0) for i in range(3)] + [_record(i, 0.0) for i in range(3, 5)]
+        base += [_record(i, 1.0) for i in range(5, 55)] + [_record(i, 0.0) for i in range(55, 1000)]
+        cand = [_record(i, 0.0) for i in range(3)] + [_record(i, 1.0) for i in range(3, 5)] + base[5:]
+        b, c = _make_paired_dirs(tmp_path, base, cand)
+
+        report = compare_runs(b, c, alpha=0.01)
+
+        assert report["verdict"] == "INCONCLUSIVE"
+        reason = report["verdict_reasons"][0]
+        assert "no outcome of the exact test is significant at alpha=0.01" in reason
+        assert "needs at least 7 discordant pairs" in reason
+
+    def test_undetectable_advice_uses_strict_boundary(self, tmp_path):
+        """At alpha=0.0625, 4 of 4 regressions give p=0.0625, so the advice asks for 5."""
+        pytest.importorskip("scipy")
+        base = [_record(i, 1.0) for i in range(2)] + [_record(i, 0.0) for i in range(2, 4)]
+        base += [_record(i, 1.0) for i in range(4, 504)] + [_record(i, 0.0) for i in range(504, 1000)]
+        cand = [_record(i, 0.0) for i in range(2)] + [_record(i, 1.0) for i in range(2, 4)] + base[4:]
+        b, c = _make_paired_dirs(tmp_path, base, cand)
+
+        report = compare_runs(b, c, alpha=0.0625)
+
+        assert report["verdict"] == "INCONCLUSIVE"
+        reason = report["verdict_reasons"][0]
+        assert "no outcome of the exact test is significant at alpha=0.0625" in reason
+        assert "needs at least 5 discordant pairs" in reason
+
+    def test_permutation_verdict_uses_d_scale_power(self):
+        """Permutation effect_size is Cohen's d_z, so the paired-item MDE does not apply."""
+        base = {(i, 0): {"reward": 0.6 if i < 55 else 0.4} for i in range(100)}
+        cand = {(i, 0): {"reward": 0.4 if i < 55 else 0.6} for i in range(100)}
+        report = compare_results(base, cand, reward_threshold=0.5)
+
+        assert report["test_used"] == "permutation"
+        assert report["verdict"] == "INCONCLUSIVE"
+        reason = report["verdict_reasons"][0]
+        assert "|d| >= ~0.249" in reason  # 2.49 / sqrt(100)
+        assert "discordant pairs" not in reason
+
+        md = render_markdown(report)
+        assert "|d| >= ~0.249" in md
+        assert "cannot reliably detect regressions" not in md
+
+    def test_compare_results_keeps_threshold_for_reports(self):
+        """compare_results stores min_effect as the report threshold and the report shows it."""
+        base = {(i, 0): {"reward": 0.6 if i < 55 else 0.4} for i in range(100)}
+        cand = {(i, 0): {"reward": 0.4 if i < 55 else 0.6} for i in range(100)}
+        report = compare_results(base, cand, reward_threshold=0.5, min_effect=0.1)
+
+        assert report["threshold"] == 0.1
+        assert report["verdict"] == "INCONCLUSIVE"
+        assert "(practical threshold 0.1)" in render_markdown(report)
+
+    def test_sign_report_uses_sign_counts_for_power_note(self):
+        """The sign report power note counts non-tied pairs, not threshold flips."""
+        base = {(i, 0): {"reward": 0.8} for i in range(100)}
+        cand = {(i, 0): {"reward": 0.79 if i < 55 else 0.81} for i in range(100)}
+        report = compare_results(base, cand, reward_threshold=0.5, test="sign")
+
+        assert report["verdict"] == "INCONCLUSIVE"
+        s = report["flip_report"]["summary"]
+        assert (s["n_regressions"], s["n_improvements"]) == (0, 0)
+
+        md = render_markdown(report)
+        assert "100 discordant pairs out of 100 paired samples" in md
+        assert f"~{mde_estimate(100, 100) * 100:.1f}% at 80% power" in md
+        assert "no outcome of the exact test is significant" not in md
+
+    def test_sign_block_report_has_no_flip_contradiction(self):
+        """Continuous rewards that fall without crossing reward_threshold still read as a regression."""
+        base = {(i, 0): {"reward": 0.9} for i in range(100)}
+        cand = {(i, 0): {"reward": 0.8} for i in range(100)}
+        report = compare_results(base, cand, test="sign")  # default reward_threshold=0.0
+
+        assert report["verdict"] == "BLOCK"
+        s = report["flip_report"]["summary"]
+        assert (s["n_regressions"], s["n_improvements"], s["n_stable_correct"]) == (0, 0, 100)
+
+        md = render_markdown(report)
+        assert "0 regressions" not in md
+        assert "0 problems that the baseline solved correctly" not in md
+        assert "No regressions detected" not in md
+        assert "100 paired items scored lower than the baseline" in md
+
+        text = render_text(report)
+        assert "BLOCK — 100 regressions, 0 improvements" in text
+
+    def test_sign_test_effect_matches_its_power_basis(self):
+        """Sign test effect is the net sign rate over paired items, not threshold flips."""
+        base = {(i, 0): {"reward": 0.8} for i in range(100)}
+        cand = {(i, 0): {"reward": 0.79} for i in range(100)}
+        report = compare_results(base, cand, reward_threshold=0.5, test="sign")
+
+        assert report["test_used"] == "sign"
+        assert report["sign_test"]["n_positive"] == 100
+        assert report["sign_test"]["n_negative"] == 0
+        assert report["flip_report"]["summary"]["n_regressions"] == 0  # no threshold flips
+        assert report["verdict"] == "BLOCK"
+
+    def test_report_uses_configured_alpha(self, tmp_path):
+        """The report stores alpha and the markdown note is computed with it."""
+        pytest.importorskip("scipy")
+        base = [_record(i, 1.0) for i in range(3)] + [_record(i, 0.0) for i in range(3, 4)]
+        base += [_record(i, 1.0) for i in range(4, 54)] + [_record(i, 0.0) for i in range(54, 100)]
+        cand = [_record(i, 0.0) for i in range(3)] + [_record(i, 1.0) for i in range(3, 4)] + base[4:]
+        b, c = _make_paired_dirs(tmp_path, base, cand)
+
+        report = compare_runs(b, c, alpha=0.1)
+
+        assert report["alpha"] == 0.1
+        assert report["verdict"] == "INCONCLUSIVE"
+        md = render_markdown(report)
+        assert "(α=0.1)" in md
+        assert f"~{mde_estimate(4, 100, alpha=0.1) * 100:.1f}%" in md

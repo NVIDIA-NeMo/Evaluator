@@ -26,11 +26,12 @@ Text-renderer opts
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from nemo_evaluator.metrics.paired_tests import mde_estimate
+from nemo_evaluator.metrics.paired_tests import _normal_power_factor, mde_estimate
 from nemo_evaluator.reports._formatting import bar, style, verdict_color
 
 _TEST_KEY_MAP = {"mcnemar": "mcnemar", "sign": "sign_test", "permutation": "permutation_test"}
@@ -55,9 +56,21 @@ def _cap_verdict(delta: float, threshold: float, sig: bool | None) -> tuple[str,
     return "HELD", "green"
 
 
-def _plain_english_verdict(verdict: str, s: dict, mcnemar: dict | None) -> str:
-    nr = s.get("n_regressions", 0)
-    ni = s.get("n_improvements", 0)
+def _regression_counts(report: dict, s: dict) -> tuple[int, int]:
+    """Regressions and improvements for the narrative, in the units of the test that ran.
+
+    The sign test counts every non-tied difference, so its counts come from the test
+    result. McNemar and permutation verdicts describe the threshold flips in ``s``.
+    """
+    if report.get("test_used") == "sign":
+        sign_test = report.get("sign_test") or {}
+        if sign_test:
+            return sign_test.get("n_positive", 0), sign_test.get("n_negative", 0)
+    return s.get("n_regressions", 0), s.get("n_improvements", 0)
+
+
+def _plain_english_verdict(verdict: str, s: dict, mcnemar: dict | None, report: dict | None = None) -> str:
+    nr, ni = _regression_counts(report or {}, s)
     np_ = s.get("n_paired", 0)
     nd = mcnemar.get("n_discordant", 0) if mcnemar else 0
 
@@ -81,10 +94,11 @@ def build_summary_sentence(
     summary: dict[str, Any],
     category_deltas: dict[str, Any],
     threshold: float = 0.05,
+    verdict: str | None = None,
 ) -> str | None:
     """One-sentence narrative for Slack copy-paste / executive summary."""
     n_paired = summary.get("n_paired")
-    if not n_paired:
+    if not n_paired or verdict == "BLOCK":
         return None
 
     n_reg = summary.get("n_regressions", 0)
@@ -207,8 +221,7 @@ def render_text(report: dict[str, Any], **opts) -> str:
     lines: list[str] = []
 
     # One-liner summary
-    n_reg = s.get("n_regressions", 0)
-    n_imp = s.get("n_improvements", 0)
+    n_reg, n_imp = _regression_counts(report, s)
     n_paired = s.get("n_paired", 0)
     sig_word = "significant" if _test_significant(report) else "not significant"
     lines.append("")
@@ -239,7 +252,7 @@ def render_text(report: dict[str, Any], **opts) -> str:
         if verbose:
             lines.append(style(f"VERDICT: {verdict}", fg=v_color, bold=True) + f"  ({reason_text})")
         else:
-            plain = _plain_english_verdict(verdict, s, mcnemar)
+            plain = _plain_english_verdict(verdict, s, mcnemar, report)
             lines.append(style(f"VERDICT: {verdict}", fg=v_color, bold=True) + f"  ({plain})")
 
     # Capability impact profile
@@ -401,7 +414,7 @@ def render_text(report: dict[str, Any], **opts) -> str:
             lines.append(f"  Effect size (Cohen's d): {perm_result.get('effect_size')}")
 
     # Summary sentence
-    summary_sentence = build_summary_sentence(s, cats, threshold)
+    summary_sentence = build_summary_sentence(s, cats, threshold, verdict=verdict)
     if summary_sentence:
         lines.append("")
         lines.append(style(f"Summary: {summary_sentence}", bold=True))
@@ -480,11 +493,13 @@ def render_markdown(report: dict[str, Any], **_) -> str:
     reasons = report.get("verdict_reasons", [])
     warnings = report.get("warnings", [])
     mcnemar = report.get("mcnemar", {})
+    sign_test = report.get("sign_test", {})
     flip = report.get("flip_report", {})
     cats = report.get("category_deltas", {})
     scores = report.get("score_deltas", {})
     s = flip.get("summary", {}) if flip else {}
     threshold = report.get("threshold", 0.05)
+    alpha = report.get("alpha", 0.05)
 
     _w(f"# Regression Report: {verdict}")
     _w("")
@@ -509,38 +524,75 @@ def render_markdown(report: dict[str, Any], **_) -> str:
     # Executive Summary
     _w("## Executive Summary")
     _w("")
-    n_reg = s.get("n_regressions", 0)
-    n_imp = s.get("n_improvements", 0)
+    n_reg, n_imp = _regression_counts(report, s)
     n_paired = s.get("n_paired", 0)
     n_stable_c = s.get("n_stable_correct", 0)
     n_stable_w = s.get("n_stable_wrong", 0)
+    sign_report = bool(report.get("test_used") == "sign" and sign_test)
 
     if n_paired > 0:
         _w(f"Out of **{n_paired}** paired evaluation problems:")
         _w("")
-        _w(f"- ✅ **{n_stable_c}** stable correct ({n_stable_c / n_paired * 100:.1f}%) — both models got it right")
-        _w(f"- ⬜ **{n_stable_w}** stable wrong ({n_stable_w / n_paired * 100:.1f}%) — both models got it wrong")
-        _w(f"- 🔴 **{n_reg}** regressions ({n_reg / n_paired * 100:.1f}%) — baseline right, candidate wrong")
-        _w(f"- 🟢 **{n_imp}** improvements ({n_imp / n_paired * 100:.1f}%) — baseline wrong, candidate right")
+        if sign_report:
+            n_ties = sign_test.get("n_ties", 0)
+            _w(f"- ⬜ **{n_ties}** tied ({n_ties / n_paired * 100:.1f}%) — identical reward in both runs")
+            _w(f"- 🔴 **{n_reg}** regressions ({n_reg / n_paired * 100:.1f}%) — candidate scored lower")
+            _w(f"- 🟢 **{n_imp}** improvements ({n_imp / n_paired * 100:.1f}%) — candidate scored higher")
+        else:
+            _w(f"- ✅ **{n_stable_c}** stable correct ({n_stable_c / n_paired * 100:.1f}%) — both models got it right")
+            _w(f"- ⬜ **{n_stable_w}** stable wrong ({n_stable_w / n_paired * 100:.1f}%) — both models got it wrong")
+            _w(f"- 🔴 **{n_reg}** regressions ({n_reg / n_paired * 100:.1f}%) — baseline right, candidate wrong")
+            _w(f"- 🟢 **{n_imp}** improvements ({n_imp / n_paired * 100:.1f}%) — baseline wrong, candidate right")
         _w("")
 
         if verdict == "BLOCK":
-            _w(
-                f"**The candidate model shows a statistically significant regression.** "
-                f"{n_reg} problems that the baseline solved correctly are now answered incorrectly. "
-                f"This exceeds both the statistical significance threshold and the practical effect threshold."
-            )
+            if sign_report:
+                net = (n_reg - n_imp) / n_paired
+                _w(
+                    f"**The candidate model shows a statistically significant regression.** "
+                    f"{n_reg} paired items scored lower than the baseline and {n_imp} scored higher "
+                    f"(net {net * 100:.1f}% over {n_paired} paired items). This exceeds both the "
+                    "statistical significance threshold and the practical effect threshold."
+                )
+            else:
+                _w(
+                    f"**The candidate model shows a statistically significant regression.** "
+                    f"{n_reg} problems that the baseline solved correctly are now answered incorrectly. "
+                    f"This exceeds both the statistical significance threshold and the practical effect threshold."
+                )
         elif verdict == "WARN":
             _w(
                 "**A statistically significant change was detected**, but the practical effect size "
                 "is below the configured threshold. Review the specific flips below before shipping."
             )
         elif verdict == "INCONCLUSIVE":
-            _w(
-                f"**Not enough data to rule out small regressions.** With only {mcnemar.get('n_discordant', 0)} "
-                f"discordant pairs, this evaluation cannot reliably detect regressions below "
-                f"~{mde_estimate(mcnemar.get('n_discordant', 0)) * 100:.1f}%. Consider adding more evaluation samples."
-            )
+            if report.get("test_used") == "permutation":
+                # Same d_z estimate the permutation verdict uses: mean delta / sd.
+                mde_d = min(1.0, _normal_power_factor(alpha, 0.8) / math.sqrt(n_paired))
+                _w(
+                    f"**Not enough data to rule out small regressions.** With {n_paired} paired samples, "
+                    f"the permutation test can detect effects of |d| >= ~{mde_d:.3f} at 80% power "
+                    f"(practical threshold {threshold}). Consider adding more evaluation samples."
+                )
+            else:
+                if report.get("test_used") == "sign" and sign_test:
+                    n_discordant = sign_test.get("n_positive", 0) + sign_test.get("n_negative", 0)
+                else:
+                    n_discordant = mcnemar.get("n_discordant") or (n_reg + n_imp)
+                mde = mde_estimate(n_discordant, n_paired, alpha=alpha)
+                if mde >= 1.0:
+                    _w(
+                        f"**Not enough data to rule out small regressions.** With only {n_discordant} "
+                        f"discordant pair(s) out of {n_paired} paired samples, no outcome of the exact test "
+                        "is significant. Consider adding more evaluation samples."
+                    )
+                else:
+                    _w(
+                        f"**Not enough data to rule out small regressions.** With {n_discordant} "
+                        f"discordant pairs out of {n_paired} paired samples, this evaluation cannot reliably "
+                        f"detect regressions below ~{mde * 100:.1f}% at 80% power. "
+                        "Consider adding more evaluation samples."
+                    )
         else:
             if n_reg > 0:
                 _w(
@@ -550,7 +602,7 @@ def render_markdown(report: dict[str, Any], **_) -> str:
             else:
                 _w("**No regressions detected.** Both models produce identical outcomes on all paired samples.")
 
-    summary = build_summary_sentence(s, cats, threshold)
+    summary = build_summary_sentence(s, cats, threshold, verdict=verdict)
     if summary:
         _w("")
         _w(f"> **{summary}**")
@@ -597,7 +649,7 @@ def render_markdown(report: dict[str, Any], **_) -> str:
         _w(f"| **Discordant pairs** | {mcnemar.get('n_discordant', 0)} |")
         p = mcnemar.get("p_value")
         _w(f"| **p-value** | {p:.6f} |" if p is not None else "| **p-value** | n/a (scipy not installed) |")
-        _w(f"| **Significant** | {'Yes' if mcnemar.get('significant') else 'No'} (α=0.05) |")
+        _w(f"| **Significant** | {'Yes' if mcnemar.get('significant') else 'No'} (α={alpha:g}) |")
         _w(f"| **Method** | {mcnemar.get('method', 'n/a')} |")
         es = mcnemar.get("effect_size")
         if es is not None:

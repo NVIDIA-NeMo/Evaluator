@@ -128,3 +128,16 @@ class TestClusteredCI:
         # With 4 diverse subjects, clustered SE should be meaningfully larger
         assert clustered.se > naive.se * 1.2
         assert clustered.ci_lower <= clustered.mean <= clustered.ci_upper
+
+    def test_uses_t_quantile_with_g_minus_one_df(self):
+        """CR1 small-sample correction: 3 clusters use t(df=2)=4.303, not z=1.96."""
+        from scipy import stats as sps
+
+        scores = [1.0, 0.5, 0.0, 1.0, 0.25, 0.75, 0.9, 0.1, 0.4]
+        clusters = ["a", "a", "a", "b", "b", "b", "c", "c", "c"]
+        ci = clustered_ci(scores, clusters)
+
+        half_width = (ci.ci_upper - ci.ci_lower) / 2
+        assert ci.method == "clustered"
+        assert half_width == pytest.approx(sps.t.ppf(0.975, df=2) * ci.se, rel=1e-9)
+        assert half_width > 2 * ci.se  # a normal quantile would give 1.96 * se

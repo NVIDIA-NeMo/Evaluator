@@ -20,7 +20,7 @@ Public API
 - ``sign_test``          -- one-sided sign test for degradation (continuous)
 - ``permutation_test``   -- permutation test on paired differences (continuous)
 - ``detect_test``        -- auto-detect appropriate test from data shape
-- ``mde_estimate``       -- minimum detectable effect at 80% power
+- ``mde_estimate``       -- minimum detectable regression at 80% power, over all paired items
 
 Dataclasses
 -----------
@@ -41,7 +41,19 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 SIGNIFICANCE_THRESHOLD = 0.05
-POWER_80_FACTOR = 2.8  # z_alpha + z_beta for alpha=0.05 one-sided, 80% power
+
+
+def _normal_power_factor(alpha: float, power: float) -> float:
+    """z_{1-alpha} + z_{power} for a one-sided normal test (standard library only)."""
+    from statistics import NormalDist
+
+    nd = NormalDist()
+    return round(nd.inv_cdf(1.0 - alpha) + nd.inv_cdf(power), 2)
+
+
+# 1.645 + 0.842, the factor for the default alpha=0.05 and 80% power. Used by the
+# normal-approximation fallback and the sample-size hints.
+POWER_80_FACTOR = _normal_power_factor(SIGNIFICANCE_THRESHOLD, 0.8)
 
 
 @dataclass
@@ -236,8 +248,77 @@ def detect_test(
     return "mcnemar"
 
 
-def mde_estimate(n_discordant: int) -> float:
-    """Minimum detectable effect at 80% power for one-sided binomial."""
-    if n_discordant <= 0:
+def _rejects(p_value: float, alpha: float) -> bool:
+    """Rejection rule used by ``mcnemar_test``: p rounded to 6 places, strictly below alpha."""
+    return round(float(p_value), 6) < alpha
+
+
+def _mde_exact_binomial(n_discordant: int, n_paired: int, alpha: float, power: float) -> float | None:
+    """Exact-binomial MDE on the paired-item scale.
+
+    Smallest ``(b - c) / n_paired`` the one-sided exact McNemar test detects with
+    probability ``power``. Returns ``None`` when no outcome is significant at
+    ``alpha`` (too few discordant pairs).
+    """
+    from scipy.stats import binom
+
+    # Fewest regressions among the discordant pairs that reject H0 at alpha.
+    # P(X >= k) is decreasing in k, so binary search for the first rejecting k.
+    lo, hi = 1, n_discordant
+    if not _rejects(binom.sf(hi - 1, n_discordant, 0.5), alpha):
+        return None
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if _rejects(binom.sf(mid - 1, n_discordant, 0.5), alpha):
+            hi = mid
+        else:
+            lo = mid + 1
+    crit = lo
+
+    # Regression rate q among discordant pairs that reaches ``power``.
+    # Power is increasing in q, so bisect.
+    lo, hi = 0.5, 1.0
+    for _ in range(60):
+        q = (lo + hi) / 2
+        if binom.sf(crit - 1, n_discordant, q) >= power:
+            hi = q
+        else:
+            lo = q
+    return min(1.0, n_discordant * (2 * hi - 1) / n_paired)
+
+
+def mde_estimate(
+    n_discordant: int,
+    n_paired: int,
+    alpha: float = SIGNIFICANCE_THRESHOLD,
+    power: float = 0.8,
+) -> float:
+    """Minimum regression detectable at ``power``, as a fraction of all paired items.
+
+    ``effect_size`` and ``min_effect`` are expressed over all ``n_paired`` items
+    (``(b - c) / n_paired``), while the test's power comes from the
+    ``n_discordant = b + c`` pairs the models disagree on. On that paired-item
+    scale the normal approximation gives::
+
+        POWER_80_FACTOR * sqrt(n_discordant) / n_paired
+
+    With scipy installed the value is computed from the one-sided exact binomial
+    test the comparison actually runs (same rejection rule as ``mcnemar_test``).
+    Without scipy the normal approximation above is returned, with the factor
+    computed from the requested ``alpha`` and ``power``.
+
+    Returns ``1.0`` (a 100% net regression) when nothing is detectable:
+    ``n_discordant == 0``, ``n_paired == 0``, or fewer discordant pairs than the
+    exact test needs to reach significance at ``alpha``.
+    """
+    if n_discordant <= 0 or n_paired <= 0:
         return 1.0
-    return POWER_80_FACTOR / math.sqrt(max(1, n_discordant))
+    # Even every discordant pair regressing must not be enough to reject H0.
+    if not _rejects(0.5**n_discordant, alpha):
+        return 1.0
+    try:
+        exact = _mde_exact_binomial(n_discordant, n_paired, alpha, power)
+    except ImportError:
+        factor = _normal_power_factor(alpha, power)
+        return min(1.0, factor * math.sqrt(n_discordant) / n_paired)
+    return 1.0 if exact is None else exact
